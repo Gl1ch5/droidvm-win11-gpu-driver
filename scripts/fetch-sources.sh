@@ -36,6 +36,13 @@ if [ ! -f virtio-d3d11/thirdparty/dxvk/meson.build ]; then
   git clone -q -b "$DROIDVM_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
   git -C virtio-d3d11/thirdparty/dxvk submodule update -q --init --recursive --depth 1
 fi
+for p in "$ROOT"/patches/dxbc-spirv/*.patch; do
+  [ -f "$p" ] || continue
+  DS=virtio-d3d11/thirdparty/dxvk/subprojects/dxbc-spirv
+  if git -C "$DS" apply --check "$p" 2>/dev/null; then git -C "$DS" apply "$p"
+  elif git -C "$DS" apply --reverse --check "$p" 2>/dev/null; then :
+  else echo "ERROR: patch $p does not apply"; exit 1; fi
+done
 
 # vkd3d-proton: public submodules + dxil-spirv at a public commit with patch.
 git -C vkd3d-proton submodule update -q --init --depth 1 khronos/SPIRV-Headers khronos/Vulkan-Headers
