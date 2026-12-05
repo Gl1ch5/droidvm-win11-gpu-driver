@@ -21,6 +21,17 @@ try {
         Set-Content (Join-Path (Split-Path $log) 'testsigning-enabled-by-us') '1'
     }
 
+    # Remove any older staged virtio_wddm_rs.inf packages so Windows upgrades
+    # cleanly to this build even when DriverVer dates overlap.
+    $enum = (pnputil /enum-drivers) -join "`n"
+    foreach ($block in ($enum -split "(?m)^\s*$")) {
+        if ($block -match 'Original Name:\s+virtio_wddm_rs\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+            $oldInf = $Matches[1]
+            Write-Host "Removing previous driver package $oldInf ..."
+            pnputil /delete-driver $oldInf /uninstall /force | Write-Host
+        }
+    }
+
     $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
     pnputil /add-driver "$inf" /install | Write-Host
     # 0 = ok, 3010 = ok, reboot required; 259 = no matching device (still staged)
