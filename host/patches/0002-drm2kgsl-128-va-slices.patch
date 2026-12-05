@@ -1,0 +1,38 @@
+diff --git a/src/drm/drm2kgsl/drm2kgsl_renderer.c b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+index 7ad7b7f..3547034 100644
+--- a/src/drm/drm2kgsl/drm2kgsl_renderer.c
++++ b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+@@ -330,10 +330,10 @@ static struct {
+  * VBO evenly across them.  A 64GB VBO -> 32 x 2GB; a 128GB VBO -> 64 x 2GB; a
+  * 256GB VBO -> 64 x 4GB (bitmask-capped); a 16GB VBO auto-drops to 8 x 2GB
+  * instead of starving each context. */
+-#define KGSL_VA_MAX_SLICES 64
++#define KGSL_VA_MAX_SLICES 128
+ #define KGSL_VA_SLICE_MIN  (2ull << 30)
+ static pthread_mutex_t g_va_slices_lock = PTHREAD_MUTEX_INITIALIZER;
+-static uint64_t g_va_slices_used; /* bitmask; bit i = slice i in use */
++static uint64_t g_va_slices_used[KGSL_VA_MAX_SLICES / 64]; /* bitmask; bit i = slice i in use */
+ static uint64_t g_va_slice_size;  /* per-context slice size (set at init) */
+ static unsigned g_va_nslices;     /* number of slices carved (<= KGSL_VA_MAX_SLICES) */
+ 
+@@ -812,9 +812,9 @@ kgsl_va_slice_claim(void)
+ 
+    pthread_mutex_lock(&g_va_slices_lock);
+    for (unsigned i = 0; i < g_va_nslices; i++) {
+-      if (!(g_va_slices_used & (1ull << i))) {
++      if (!(g_va_slices_used[i / 64] & (1ull << (i % 64)))) {
+          idx = i;
+-         g_va_slices_used |= 1ull << i;
++         g_va_slices_used[i / 64] |= 1ull << (i % 64);
+          break;
+       }
+    }
+@@ -830,7 +830,7 @@ kgsl_va_slice_release(struct kgsl_context *kctx)
+       return;
+ 
+    pthread_mutex_lock(&g_va_slices_lock);
+-   g_va_slices_used &= ~(1ull << kctx->va_slice_idx);
++   g_va_slices_used[kctx->va_slice_idx / 64] &= ~(1ull << (kctx->va_slice_idx % 64));
+    pthread_mutex_unlock(&g_va_slices_lock);
+    kctx->va_slice_idx = -1;
+ }
