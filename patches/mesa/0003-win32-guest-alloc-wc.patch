@@ -1,0 +1,20 @@
+diff --git a/src/freedreno/vulkan/tu_knl_drm_virtio.cc b/src/freedreno/vulkan/tu_knl_drm_virtio.cc
+index e1b7317..efff067 100644
+--- a/src/freedreno/vulkan/tu_knl_drm_virtio.cc
++++ b/src/freedreno/vulkan/tu_knl_drm_virtio.cc
+@@ -1859,10 +1859,11 @@ virtio_bo_init_common(struct tu_device *dev,
+    if (vdev->vdrm->supports_guest_alloc) {
+       req.flags |= MSM_BO_GUEST_ALLOC;
+ #ifdef _WIN32
+-      /* KMD's contiguous allocation and its userspace alias are cacheable.
+-       * Import it IO-coherently; do not claim a WC CPU mapping to KGSL. */
+-      req.flags &= ~(MSM_BO_CACHED | MSM_BO_WC | MSM_BO_UNCACHED);
+-      req.flags |= MSM_BO_CACHED_COHERENT;
++      /* KMD maps GuestBacking as MmWriteCombined (ARM64 Normal-NC) and host
++       * drm2kgsl imports WC BOs without KGSL_MEMFLAGS_IOCOHERENT so guest CPU
++       * writes go straight to DRAM with zero PIPT cache aliasing. */
++      req.flags &= ~(MSM_BO_CACHED | MSM_BO_CACHED_COHERENT | MSM_BO_UNCACHED);
++      req.flags |= MSM_BO_WC;
+ #endif
+    }
+ 
