@@ -71,11 +71,11 @@ AddReg = VirtioGpu_Service_AddReg
 [VirtioGpu_Service_AddReg]
 ; bring-up diagnostics (diag build) only open this key, they do not create it
 HKR, "Parameters\Bringup",, 0x00000010
-; DroidVM crosvm without virtio-gpu feature 7: DRM blob pool = last 64 MiB of 3 GiB RAM (0x13c000000)
-; 0x00010003 = DWORD + NOCLOBBER: reinstall keeps values set by the app
-HKR, "Parameters", PoolBaseLow,  0x00010003, 0x3c000000
-HKR, "Parameters", PoolBaseHigh, 0x00010003, 0x00000001
-HKR, "Parameters", PoolSizeMiB,  0x00010003, 64
+; Default DRM blob pool = last 256 MiB of 12 GiB RAM (0x80000000 + 0x300000000 - 0x10000000 = 0x370000000)
+; 0x00010003 = DWORD + NOCLOBBER: reinstall keeps values set in registry
+HKR, "Parameters", PoolBaseLow,  0x00010003, 0x70000000
+HKR, "Parameters", PoolBaseHigh, 0x00010003, 0x00000003
+HKR, "Parameters", PoolSizeMiB,  0x00010003, 256
 
 [VirtioGpu_EventLog_Inst]
 AddReg = VirtioGpu_EventLog_Inst.AddReg
@@ -99,9 +99,9 @@ HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 4
 
 [Strings]
-diskId1 = "VirtIO GPU controller Installation Disk"
-VirtioGpu.DeviceDesc = "Qualcomm Adreno 829 (DroidVM, unofficial build)"
-ManufacturerName = "anonymix007 / DroidVM (unofficial build)"
+diskId1 = "Qualcomm Adreno 750 GPU Driver Installation Disk"
+VirtioGpu.DeviceDesc = "Qualcomm(R) Adreno(TM) 750 GPU"
+ManufacturerName = "Qualcomm Incorporated"
 
 SERVICE_DEMAND_START = 0x3
 SERVICE_KERNEL_DRIVER = 0x1

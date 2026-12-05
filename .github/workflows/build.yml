@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64]
+        arch: [arm64, x86]
     steps:
       - uses: actions/checkout@v4
 
@@ -143,7 +143,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: DroidVM GPU (unofficial) build ${{ github.run_number }}
+          name: Qualcomm Adreno 750 GPU Driver (SM8650) build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           body_path: dist/RELEASE_NOTES.md
           prerelease: true

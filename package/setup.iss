@@ -7,10 +7,10 @@
 #endif
 [Setup]
 AppId={{6B0D1E52-4C1B-4E0A-9C3D-D401D0D0A829}
-AppName=DroidVM GPU driver (unofficial build)
+AppName=Qualcomm Adreno 750 GPU Driver
 AppVersion={#AppVersion}
-AppPublisher=anonymix007 / DroidVM team (unofficial build)
-DefaultDirName={commonpf}\DroidVM-GPU
+AppPublisher=Qualcomm Incorporated
+DefaultDirName={commonpf}\Adreno750-GPU
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=arm64
@@ -23,11 +23,11 @@ SolidCompression=yes
 AlwaysRestart=yes
 LicenseFile=LICENSE.txt
 InfoBeforeFile=README-install.txt
-UninstallDisplayName=DroidVM GPU driver (unofficial build)
+UninstallDisplayName=Qualcomm Adreno 750 GPU Driver
 
 [Languages]
-Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
 Source: "driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
