@@ -1,0 +1,264 @@
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 708acbb..d562ecb 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -35,9 +35,11 @@
+ #if defined(__linux__)
+ #include <linux/udmabuf.h>
+ #include <dirent.h>
++#include <pthread.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#include <sys/wait.h>
+ #endif
+ 
+ #include "pipe/p_state.h"
+@@ -293,6 +295,235 @@ static void droidvm_fill_thermal_caps(void *caps)
+ 
+    memcpy(caps, &out, sizeof(out));
+ }
++
++#define DROIDVM_BRIGHTNESS_MAGIC      0x42524748u /* "BRGH" */
++#define DROIDVM_BRIGHTNESS_GET_MAGIC  0x42524700u /* "BRG\0" */
++#define DROIDVM_BRIGHTNESS_SET_PREFIX 0x42525300u /* "BRS\0" | pct (0..100) */
++
++struct droidvm_brightness_caps {
++   uint32_t magic;
++   uint32_t supported;
++   uint32_t current_pct;
++   uint32_t raw_current;
++   uint32_t raw_max;
++};
++
++static pthread_mutex_t droidvm_bl_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t droidvm_bl_cond = PTHREAD_COND_INITIALIZER;
++static int droidvm_bl_scanned = 0;
++static int droidvm_bl_worker_started = 0;
++static int droidvm_bl_pending_pct = -1;
++static int droidvm_bl_last_set_pct = -1;
++static int64_t droidvm_bl_last_set_raw = -1;
++static char droidvm_bl_cur_path[128] = { 0 };
++static int64_t droidvm_bl_max = 0;
++
++static void droidvm_bl_scan_locked(void)
++{
++   if (droidvm_bl_scanned)
++      return;
++   droidvm_bl_scanned = 1;
++
++   DIR *dir = opendir("/sys/class/backlight");
++   if (dir) {
++      struct dirent *de;
++      char fallback_path[128] = { 0 };
++      int64_t fallback_max = 0;
++      while ((de = readdir(dir)) != NULL) {
++         if (de->d_name[0] == '.')
++            continue;
++         char mpath[160], bpath[160];
++         snprintf(mpath, sizeof(mpath), "/sys/class/backlight/%s/max_brightness", de->d_name);
++         snprintf(bpath, sizeof(bpath), "/sys/class/backlight/%s/brightness", de->d_name);
++         int64_t mv = 0;
++         if (droidvm_read_sysfs_i64(mpath, &mv) != 0 || mv <= 0)
++            continue;
++         if (strcmp(de->d_name, "panel0-backlight") == 0) {
++            snprintf(droidvm_bl_cur_path, sizeof(droidvm_bl_cur_path), "%s", bpath);
++            droidvm_bl_max = mv;
++            break;
++         }
++         if (fallback_path[0] == '\0') {
++            snprintf(fallback_path, sizeof(fallback_path), "%s", bpath);
++            fallback_max = mv;
++         }
++      }
++      closedir(dir);
++      if (droidvm_bl_cur_path[0] == '\0' && fallback_path[0] != '\0') {
++         snprintf(droidvm_bl_cur_path, sizeof(droidvm_bl_cur_path), "%s", fallback_path);
++         droidvm_bl_max = fallback_max;
++      }
++   }
++
++   if (droidvm_bl_cur_path[0] == '\0') {
++      int64_t mv = 0;
++      if (droidvm_read_sysfs_i64("/sys/class/leds/lcd-backlight/max_brightness", &mv) == 0 && mv > 0) {
++         snprintf(droidvm_bl_cur_path, sizeof(droidvm_bl_cur_path),
++                  "/sys/class/leds/lcd-backlight/brightness");
++         droidvm_bl_max = mv;
++      }
++   }
++}
++
++static int droidvm_bl_apply_android_cmd(int pct)
++{
++   if (access("/system/bin/cmd", X_OK) != 0)
++      return -1;
++   float f = (pct <= 0) ? 0.01f : (pct >= 100 ? 1.00f : (float)pct / 100.0f);
++   char fbuf[16];
++   snprintf(fbuf, sizeof(fbuf), "%.2f", f);
++
++   pid_t pid = fork();
++   if (pid < 0)
++      return -1;
++   if (pid == 0) {
++      int devnull = open("/dev/null", O_RDWR);
++      if (devnull >= 0) {
++         dup2(devnull, 0);
++         dup2(devnull, 1);
++         dup2(devnull, 2);
++         if (devnull > 2)
++            close(devnull);
++      }
++      char *argv[] = {
++         (char *)"/system/bin/cmd",
++         (char *)"display",
++         (char *)"set-brightness",
++         fbuf,
++         NULL
++      };
++      execv(argv[0], argv);
++      _exit(127);
++   }
++   int status = 0;
++   while (waitpid(pid, &status, 0) < 0) {
++      if (errno != EINTR)
++         return -1;
++   }
++   return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
++}
++
++static void droidvm_bl_write_sysfs(const char *path, int64_t max_val, int pct)
++{
++   if (!path || path[0] == '\0' || max_val <= 0)
++      return;
++   int64_t min_raw = max_val / 100;
++   if (min_raw < 1)
++      min_raw = 1;
++   int64_t raw = (pct <= 0) ? min_raw : (pct * max_val + 50) / 100;
++   if (raw < min_raw)
++      raw = min_raw;
++   if (raw > max_val)
++      raw = max_val;
++
++   int fd = open(path, O_WRONLY | O_CLOEXEC);
++   if (fd < 0)
++      return;
++   char buf[32];
++   int len = snprintf(buf, sizeof(buf), "%lld\n", (long long)raw);
++   if (len > 0) {
++      ssize_t ignored = write(fd, buf, (size_t)len);
++      (void)ignored;
++   }
++   close(fd);
++}
++
++static void *droidvm_bl_worker_main(void *arg)
++{
++   (void)arg;
++   for (;;) {
++      pthread_mutex_lock(&droidvm_bl_lock);
++      while (droidvm_bl_pending_pct < 0)
++         pthread_cond_wait(&droidvm_bl_cond, &droidvm_bl_lock);
++      int pct = droidvm_bl_pending_pct;
++      droidvm_bl_pending_pct = -1;
++      char path[128];
++      snprintf(path, sizeof(path), "%s", droidvm_bl_cur_path);
++      int64_t max_val = droidvm_bl_max;
++      pthread_mutex_unlock(&droidvm_bl_lock);
++
++      /* Coalesce rapid Windows slider drags for 30 ms before applying. */
++      usleep(30000);
++      pthread_mutex_lock(&droidvm_bl_lock);
++      if (droidvm_bl_pending_pct >= 0) {
++         pct = droidvm_bl_pending_pct;
++         droidvm_bl_pending_pct = -1;
++      }
++      pthread_mutex_unlock(&droidvm_bl_lock);
++
++      if (droidvm_bl_apply_android_cmd(pct) != 0)
++         droidvm_bl_write_sysfs(path, max_val, pct);
++
++      int64_t raw = -1;
++      if (path[0] != '\0') {
++         int64_t v = 0;
++         if (droidvm_read_sysfs_i64(path, &v) == 0)
++            raw = v;
++      }
++      pthread_mutex_lock(&droidvm_bl_lock);
++      if (droidvm_bl_pending_pct < 0) {
++         droidvm_bl_last_set_pct = pct;
++         droidvm_bl_last_set_raw = raw;
++      }
++      pthread_mutex_unlock(&droidvm_bl_lock);
++   }
++   return NULL;
++}
++
++static void droidvm_handle_brightness_caps(uint32_t version, void *caps)
++{
++   struct droidvm_brightness_caps out;
++   memset(&out, 0, sizeof(out));
++   out.magic = DROIDVM_BRIGHTNESS_MAGIC;
++
++   pthread_mutex_lock(&droidvm_bl_lock);
++   droidvm_bl_scan_locked();
++   int has_cmd = (access("/system/bin/cmd", X_OK) == 0);
++   int has_sysfs = (droidvm_bl_cur_path[0] != '\0' && droidvm_bl_max > 0);
++   out.supported = (has_cmd || has_sysfs) ? 1u : 0u;
++   out.raw_max = (droidvm_bl_max > 0) ? (uint32_t)droidvm_bl_max : 0u;
++
++   int64_t raw = 0;
++   int raw_ok = (has_sysfs && droidvm_read_sysfs_i64(droidvm_bl_cur_path, &raw) == 0);
++   if (raw_ok && raw >= 0)
++      out.raw_current = (uint32_t)raw;
++
++   if ((version & 0xFFFFFF00u) == DROIDVM_BRIGHTNESS_SET_PREFIX) {
++      int pct = (int)(version & 0xFFu);
++      if (pct > 100)
++         pct = 100;
++      out.current_pct = (uint32_t)pct;
++      if (out.supported) {
++         droidvm_bl_pending_pct = pct;
++         droidvm_bl_last_set_pct = pct;
++         if (!droidvm_bl_worker_started) {
++            pthread_t tid;
++            pthread_attr_t attr;
++            pthread_attr_init(&attr);
++            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++            if (pthread_create(&tid, &attr, droidvm_bl_worker_main, NULL) == 0)
++               droidvm_bl_worker_started = 1;
++            pthread_attr_destroy(&attr);
++         }
++         pthread_cond_signal(&droidvm_bl_cond);
++      }
++   } else {
++      if (droidvm_bl_last_set_pct >= 0 &&
++          (!raw_ok || droidvm_bl_last_set_raw < 0 || raw == droidvm_bl_last_set_raw)) {
++         out.current_pct = (uint32_t)droidvm_bl_last_set_pct;
++      } else if (raw_ok && droidvm_bl_max > 0) {
++         int64_t pct = (raw * 100 + droidvm_bl_max / 2) / droidvm_bl_max;
++         if (pct < 0) pct = 0;
++         if (pct > 100) pct = 100;
++         out.current_pct = (uint32_t)pct;
++      } else {
++         out.current_pct = 50u;
++      }
++   }
++   pthread_mutex_unlock(&droidvm_bl_lock);
++
++   memcpy(caps, &out, sizeof(out));
++}
+ #endif
+ 
+ void virgl_renderer_fill_caps(uint32_t set, uint32_t version,
+@@ -314,6 +545,11 @@ void virgl_renderer_fill_caps(uint32_t set, uint32_t version,
+          droidvm_fill_thermal_caps(caps);
+          break;
+       }
++      if (version == DROIDVM_BRIGHTNESS_GET_MAGIC ||
++          (version & 0xFFFFFF00u) == DROIDVM_BRIGHTNESS_SET_PREFIX) {
++         droidvm_handle_brightness_caps(version, caps);
++         break;
++      }
+ #endif
+       drm_renderer_capset(caps);
+       break;
