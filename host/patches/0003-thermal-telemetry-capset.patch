@@ -1,3 +1,5 @@
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 0868ee8..125bbed 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
 @@ -34,6 +34,9 @@
@@ -10,7 +12,7 @@
  #include <sys/ioctl.h>
  #endif
  
-@@ -169,6 +172,115 @@ void virgl_renderer_resource_unref(uint32_t res_handle)
+@@ -169,6 +172,129 @@ void virgl_renderer_resource_unref(uint32_t res_handle)
     virgl_resource_remove(res->res_id);
  }
  
@@ -140,7 +142,7 @@
  void virgl_renderer_fill_caps(uint32_t set, uint32_t version,
                                void *caps)
  {
-@@ -183,6 +295,12 @@ void virgl_renderer_fill_caps(uint32_t set, uint32_t version,
+@@ -183,6 +309,12 @@ void virgl_renderer_fill_caps(uint32_t set, uint32_t version,
           vkr_adapter_get_capset(caps);
        break;
     case VIRGL_RENDERER_CAPSET_DRM:
