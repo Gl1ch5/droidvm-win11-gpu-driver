@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index 681989d..2ec3634 100644
+index 681989d..b57bae3 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -915,8 +915,21 @@ struct AdapterState {
@@ -113,7 +113,7 @@ index 681989d..2ec3634 100644
                  let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
              }
          }
-@@ -1594,6 +1671,7 @@ impl Adapter {
+@@ -1594,11 +1671,22 @@ impl Adapter {
  
          let drm_size = state.capset_info[CapsetId::Drm as usize].0.size;
          if drm_size >= size_of::<HostThermalCaps>() as u32 {
@@ -121,18 +121,53 @@ index 681989d..2ec3634 100644
              self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
          }
  
-@@ -3319,8 +3397,9 @@ impl Adapter {
+-        if is_vga {
+-            state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
++        match state.queue_handler.dxgk_interface().acquire_post_display_ownership() {
++            Ok(info) => {
++                crate::bringup::record("PostDisplayStatus", 0);
++                crate::bringup::record("PostDisplayWidth", info.Width);
++                if info.Width > 0 && info.Height > 0 {
++                    state.system_display_info = Some(info);
++                    crate::bringup::record("PostDisplayAcquired", info.Width);
++                }
++            }
++            Err(e) => {
++                crate::bringup::record("PostDisplayStatus", e.0.to_u32());
++            }
+         }
+ 
+         //Err(NtStatus(STATUS::UNSUCCESSFUL))
+@@ -1700,7 +1788,7 @@ impl Adapter {
+ 
+                 driver_caps.GpuEngineTopology.NbAsymetricProcessingNodes = Engine::TOTAL_COUNT;
+                 driver_caps.SupportSmoothRotation = false as _;
+-                driver_caps.SupportNonVGA = state.is_vga as _;
++                driver_caps.SupportNonVGA = true as _;
+ 
+                 driver_caps.MaxPointerWidth = 64;
+                 driver_caps.MaxPointerHeight = 64;
+@@ -2408,7 +2496,7 @@ impl Adapter {
+     pub fn stop_and_release(&mut self) -> Result<DXGK_DISPLAY_INFORMATION, NtStatus> {
+         trace!("{}", function!());
+         let state = check_state!(self)?;
+-        let info = state.system_display_info.unwrap();
++        let info = state.system_display_info.unwrap_or_else(|| unsafe { zeroed() });
+ 
+         self.stop()?;
+ 
+@@ -3319,8 +3407,9 @@ impl Adapter {
  
              *child = unsafe { zeroed() };
  
-+            let is_internal_panel = is_vga || (i == 0 && host_brightness_supported());
++            let is_internal_panel = is_vga && i == 0;
              child.ChildDeviceType = DXGK_CHILD_DEVICE_TYPE::TypeVideoOutput;
 -            child.ChildCapabilities.HpdAwareness = if is_vga {
 +            child.ChildCapabilities.HpdAwareness = if is_internal_panel {
                  DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessAlwaysConnected
              } else {
                  DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessInterruptible
-@@ -3333,7 +3412,7 @@ impl Adapter {
+@@ -3333,7 +3422,7 @@ impl Adapter {
              // and this doesn't:
              // *(&mut child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology) = D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL;
  
@@ -142,7 +177,7 @@ index 681989d..2ec3634 100644
              } else {
                  D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_OTHER
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 3837195..621632d 100644
+index 3837195..78f1129 100644
 --- a/gpu-wddm/src/lib.rs
 +++ b/gpu-wddm/src/lib.rs
 @@ -190,6 +190,7 @@ pub unsafe extern "C" fn driver_entry(
@@ -153,7 +188,7 @@ index 3837195..621632d 100644
  
      initial_data.DxgkDdiQueryAdapterInfo = Some(query_adapter_info);
      initial_data.DxgkDdiEscape = Some(escape);
-@@ -2128,6 +2129,172 @@ unsafe extern "C" fn set_target_adjusted_colorimetry(_adapter: HANDLE, target_id
+@@ -2128,6 +2129,176 @@ unsafe extern "C" fn set_target_adjusted_colorimetry(_adapter: HANDLE, target_id
      STATUS::SUCCESS.to_u32()
  }
  
@@ -262,6 +297,10 @@ index 3837195..621632d 100644
 +    }
 +    let child_uid = qi_ref.InterfaceSpecificData as usize;
 +    let guid = unsafe { &*qi_ref.InterfaceType };
++    bringup::event("QueryInterface", guid.Data1);
++    bringup::record("QiVer", qi_ref.Version as u32);
++    bringup::record("QiSize", qi_ref.Size as u32);
++    bringup::record("QiSpec", child_uid as u32);
 +    let is_brightness_v1 = guid.Data1 == 0xFDE5_BBA4
 +        && guid.Data2 == 0xB3F9
 +        && guid.Data3 == 0x46FB
@@ -271,7 +310,7 @@ index 3837195..621632d 100644
 +        && guid.Data3 == 0x465A
 +        && guid.Data4 == [0xB6, 0x34, 0xB0, 0x5F, 0x19, 0x5F, 0x77, 0x39];
 +
-+    if child_uid == 0 && adapter::host_brightness_supported() {
++    if adapter::host_brightness_supported() {
 +        if is_brightness_v2 {
 +            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE_2>();
 +            if qi_ref.Version >= 2 && (qi_ref.Size as usize) >= need {
@@ -295,7 +334,7 @@ index 3837195..621632d 100644
 +                bringup::event("QueryInterfaceBrightness", 2);
 +                return STATUS::SUCCESS.to_u32();
 +            }
-+            return STATUS::BUFFER_TOO_SMALL.to_u32();
++            return STATUS::NOT_SUPPORTED.to_u32();
 +        }
 +        if is_brightness_v1 {
 +            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE>();
@@ -316,7 +355,7 @@ index 3837195..621632d 100644
 +                bringup::event("QueryInterfaceBrightness", 1);
 +                return STATUS::SUCCESS.to_u32();
 +            }
-+            return STATUS::BUFFER_TOO_SMALL.to_u32();
++            return STATUS::NOT_SUPPORTED.to_u32();
 +        }
 +    }
 +
