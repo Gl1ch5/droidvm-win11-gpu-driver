@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index 681989d..b57bae3 100644
+index 681989d..0432253 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -915,8 +915,21 @@ struct AdapterState {
@@ -156,18 +156,28 @@ index 681989d..b57bae3 100644
  
          self.stop()?;
  
-@@ -3319,8 +3407,9 @@ impl Adapter {
+@@ -3311,7 +3399,8 @@ impl Adapter {
+             return;
+         };
+ 
+-        let is_vga = state.is_vga;
++        let is_post_display = state.is_vga || state.system_display_info.is_some();
++        crate::bringup::record("Child0InternalPanel", is_post_display as u32);
+         assert!(child_relations.len() <= (state.num_scanouts as usize));
+ 
+         for (i, child) in child_relations.into_iter().enumerate() {
+@@ -3319,8 +3408,9 @@ impl Adapter {
  
              *child = unsafe { zeroed() };
  
-+            let is_internal_panel = is_vga && i == 0;
++            let is_internal_panel = is_post_display && i == 0;
              child.ChildDeviceType = DXGK_CHILD_DEVICE_TYPE::TypeVideoOutput;
 -            child.ChildCapabilities.HpdAwareness = if is_vga {
 +            child.ChildCapabilities.HpdAwareness = if is_internal_panel {
                  DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessAlwaysConnected
              } else {
                  DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessInterruptible
-@@ -3333,7 +3422,7 @@ impl Adapter {
+@@ -3333,7 +3423,7 @@ impl Adapter {
              // and this doesn't:
              // *(&mut child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology) = D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL;
  
