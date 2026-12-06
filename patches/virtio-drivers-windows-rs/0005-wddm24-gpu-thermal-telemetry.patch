@@ -381,3 +381,45 @@ index e6bc177..a4c1f07 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+index 05f4513..545fba2 100644
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -154,6 +154,8 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
+ #[global_allocator]
+ static GLOBAL_ALLOC: WdkAllocator = WdkAllocator;
+ 
++pub(crate) static WDDM24_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn driver_entry(
+     driver: *mut DRIVER_OBJECT,
+@@ -171,8 +173,7 @@ pub unsafe extern "C" fn driver_entry(
+     const _: () = assert!(size_of::<DXGK_DRIVERCAPS>() == 0x240);
+ 
+     let mut initial_data : DRIVER_INITIALIZATION_DATA = unsafe { zeroed() };
+-    //initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_3;
+-    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4;
+ 
+     initial_data.DxgkDdiAddDevice = Some(add_device);
+     initial_data.DxgkDdiStartDevice = Some(start_device);
+@@ -275,8 +276,17 @@ pub unsafe extern "C" fn driver_entry(
+     //initial_data.DxgkDdiSwitchToHwContextList = Some(switch_to_hw_context_list);
+     //initial_data.DxgkDdiResetHwEngine = Some(reset_hw_engine);
+ 
+-    let status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++    let mut status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++    if status.is_success() {
++        WDDM24_ENABLED.store(true, Ordering::Relaxed);
++    } else {
++        warn!("WDDM 2.4 DxgkInitialize failed ({:x?}), falling back to WDDM 2.0", status);
++        initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++        status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++        WDDM24_ENABLED.store(false, Ordering::Relaxed);
++    }
+     bringup::record("DxgkInitializeStatus", status.0.to_u32());
++    bringup::record("Wddm24Enabled", WDDM24_ENABLED.load(Ordering::Relaxed) as u32);
+ 
+     if !status.is_success() {
+         error!("failed to initialize: {:x?}", status);
