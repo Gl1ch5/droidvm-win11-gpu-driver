@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
-index 1f323ec..40be396 100644
+index 1f323ec..502734b 100644
 --- a/gpu-wddm/src/vidpn.rs
 +++ b/gpu-wddm/src/vidpn.rs
 @@ -1181,8 +1181,8 @@ impl Drop for FlipTimer {
@@ -199,7 +199,7 @@ index 1f323ec..40be396 100644
          }
      }
  
-@@ -1519,39 +1507,39 @@ impl VidPnOutput {
+@@ -1519,43 +1507,55 @@ impl VidPnOutput {
          Ok(())
      }
  
@@ -213,9 +213,16 @@ index 1f323ec..40be396 100644
 -            *cursor = Some(Cursor::try_new(chan, 64, 64, y_hot, x_hot, 0, 0)?);
 +            *cursor = Some(Cursor::try_new(chan, 64, 64, x_hot, y_hot, 0, 0)?);
          }
-         cursor.as_mut().unwrap().write_bgra(pixels, stride);
-         cursor.as_ref().unwrap().transfer_pixels(chan)?;
-         cursor.as_ref().unwrap().update(chan, scanout)
+-        cursor.as_mut().unwrap().write_bgra(pixels, stride);
+-        cursor.as_ref().unwrap().transfer_pixels(chan)?;
+-        cursor.as_ref().unwrap().update(chan, scanout)
++        let cursor = cursor.as_mut().unwrap();
++        cursor.write_bgra(pixels, stride);
++        cursor.transfer_pixels(chan)?;
++        if !cursor.hidden {
++            cursor.update(chan, scanout)?;
++        }
++        Ok(())
      }
  
 -    pub fn update_cursor_mono(&self, scanout: u32, chan: &GpuChannel, y_hot: u32, x_hot: u32, mask: &[u8], stride: usize) -> Result<(), NtStatus> {
@@ -227,10 +234,17 @@ index 1f323ec..40be396 100644
          } else {
 -            *cursor = Some(Cursor::try_new(chan, 64, 64, y_hot, x_hot, 0, 0)?);
 +            *cursor = Some(Cursor::try_new(chan, 64, 64, x_hot, y_hot, 0, 0)?);
++        }
++        let cursor = cursor.as_mut().unwrap();
++        cursor.write_mono(mask, stride);
++        cursor.transfer_pixels(chan)?;
++        if !cursor.hidden {
++            cursor.update(chan, scanout)?;
          }
-         cursor.as_mut().unwrap().write_mono(mask, stride);
-         cursor.as_ref().unwrap().transfer_pixels(chan)?;
-         cursor.as_ref().unwrap().update(chan, scanout)
+-        cursor.as_mut().unwrap().write_mono(mask, stride);
+-        cursor.as_ref().unwrap().transfer_pixels(chan)?;
+-        cursor.as_ref().unwrap().update(chan, scanout)
++        Ok(())
      }
  
 -    pub fn update_cursor_masked_color(&self, scanout: u32, chan: &GpuChannel, y_hot: u32, x_hot: u32, masked_color: &[u8], stride: usize) -> Result<(), NtStatus> {
@@ -242,6 +256,17 @@ index 1f323ec..40be396 100644
          } else {
 -            *cursor = Some(Cursor::try_new(chan, 64, 64, y_hot, x_hot, 0, 0)?);
 +            *cursor = Some(Cursor::try_new(chan, 64, 64, x_hot, y_hot, 0, 0)?);
++        }
++        let cursor = cursor.as_mut().unwrap();
++        cursor.write_masked_color(masked_color, stride);
++        cursor.transfer_pixels(chan)?;
++        if !cursor.hidden {
++            cursor.update(chan, scanout)?;
          }
-         cursor.as_mut().unwrap().write_masked_color(masked_color, stride);
-         cursor.as_ref().unwrap().transfer_pixels(chan)?;
+-        cursor.as_mut().unwrap().write_masked_color(masked_color, stride);
+-        cursor.as_ref().unwrap().transfer_pixels(chan)?;
+-        cursor.as_ref().unwrap().update(chan, scanout)
++        Ok(())
+     }
+ }
+ 
