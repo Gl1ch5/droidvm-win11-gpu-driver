@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index e6bc177..547290d 100644
+index e6bc177..0d938b4 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -11,6 +11,7 @@ use core::{
@@ -50,7 +50,7 @@ index e6bc177..547290d 100644
 +    data: HostThermalCaps,
 +}
 +
-+#[repr(C)]
++#[repr(C, packed)]
 +struct DxgkNodePerfDataWddm24 {
 +    frequency: u64,
 +    max_frequency: u64,
@@ -60,7 +60,7 @@ index e6bc177..547290d 100644
 +    voltage_max_oc: u32,
 +}
 +
-+#[repr(C)]
++#[repr(C, packed)]
 +struct DxgkAdapterPerfData {
 +    memory_frequency: u64,
 +    max_memory_frequency: u64,
@@ -73,7 +73,7 @@ index e6bc177..547290d 100644
 +    power_state_override: u8,
 +}
 +
-+#[repr(C)]
++#[repr(C, packed)]
 +struct DxgkAdapterPerfDataCaps {
 +    max_memory_bandwidth: u64,
 +    max_pcie_bandwidth: u64,
@@ -351,7 +351,7 @@ index e6bc177..547290d 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_QUERYSEGMENT3 => {
-@@ -1565,13 +1838,103 @@ impl Adapter {
+@@ -1565,13 +1838,105 @@ impl Adapter {
                  Ok(())
              },
  
@@ -389,11 +389,12 @@ index e6bc177..547290d 100644
              },
  
 -            //DXGKQAITYPE_ADAPTERPERFDATA
-+            // DXGKQAITYPE_ADAPTERPERFDATA (WDDM 2.4 - Task Manager GPU Temperature) - lock-free + alignment-safe
++            // DXGKQAITYPE_ADAPTERPERFDATA (WDDM 2.4 - Task Manager GPU Temperature) - lock-free + packed (53B)
              DXGK_QUERYADAPTERINFOTYPE(25) => {
 +                wake_thermal_worker_if_stale();
 +                let t = load_cached_thermal();
 +                if query_info.OutputDataSize >= size_of::<DxgkAdapterPerfData>() as u32 && !query_info.pOutputData.is_null() {
++                    unsafe { core::ptr::write_bytes(query_info.pOutputData as *mut u8, 0, query_info.OutputDataSize as usize); }
 +                    let out = DxgkAdapterPerfData {
 +                        memory_frequency: (t.gpu_freq_khz as u64) * 1000,
 +                        max_memory_frequency: (t.gpu_max_freq_khz as u64) * 1000,
@@ -416,9 +417,10 @@ index e6bc177..547290d 100644
 +                Ok(())
 +            },
 +
-+            // DXGKQAITYPE_ADAPTERPERFDATA_CAPS (WDDM 2.4) - alignment-safe
++            // DXGKQAITYPE_ADAPTERPERFDATA_CAPS (WDDM 2.4) - packed (28B exact match to Windows d3dkmdt.h!)
 +            DXGK_QUERYADAPTERINFOTYPE(26) => {
 +                if query_info.OutputDataSize >= size_of::<DxgkAdapterPerfDataCaps>() as u32 && !query_info.pOutputData.is_null() {
++                    unsafe { core::ptr::write_bytes(query_info.pOutputData as *mut u8, 0, query_info.OutputDataSize as usize); }
 +                    let out = DxgkAdapterPerfDataCaps {
 +                        max_memory_bandwidth: 68_000_000_000,
 +                        max_pcie_bandwidth: 0,
@@ -457,7 +459,7 @@ index e6bc177..547290d 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_GPUMMUCAPS => {
-@@ -1620,6 +1983,12 @@ impl Adapter {
+@@ -1620,6 +1985,12 @@ impl Adapter {
          let escape_tag = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, u64)?;
  
          match *escape_tag {
@@ -470,7 +472,7 @@ index e6bc177..547290d 100644
              ESCAPE_GUEST_ALLOC_CAPS_TAG => {
                  let caps = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, GuestAllocCaps)?;
                  caps.supported = state.negotiated_features.contains(Features::CREATE_GUEST_HANDLE) as u32;
-@@ -1975,6 +2344,9 @@ impl Adapter {
+@@ -1975,6 +2346,9 @@ impl Adapter {
      pub fn stop(&mut self) -> Result<(), NtStatus> {
          trace!("{}", function!());
  
@@ -480,7 +482,7 @@ index e6bc177..547290d 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
-@@ -3278,6 +3650,42 @@ impl Adapter {
+@@ -3278,6 +3652,42 @@ impl Adapter {
          Ok(())
      }
  
@@ -523,7 +525,7 @@ index e6bc177..547290d 100644
      pub fn enum_cofunc_modality(&self, enum_cofunc_modality: &DXGKARG_ENUMVIDPNCOFUNCMODALITY) -> Result<(), NtStatus> {
          trace!("{}", function!());
          let state = check_state!(self)?;
-@@ -3365,11 +3773,11 @@ impl Adapter {
+@@ -3365,11 +3775,11 @@ impl Adapter {
                              D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
                          };
  
