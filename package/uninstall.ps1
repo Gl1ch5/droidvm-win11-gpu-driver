@@ -6,7 +6,7 @@ $state = Join-Path $env:ProgramData 'DroidVM-GPU'
 New-Item -ItemType Directory -Force $state | Out-Null
 Start-Transcript -Path (Join-Path $state 'uninstall.log') -Append | Out-Null
 
-$drivers = Get-WindowsDriver -Online | Where-Object { $_.OriginalFileName -like '*\virtio_wddm_rs.inf' }
+$drivers = Get-WindowsDriver -Online | Where-Object { $_.OriginalFileName -like '*\virtio_wddm_rs.inf' -or $_.OriginalFileName -like '*\virtio_media.inf' }
 foreach ($d in $drivers) {
     Write-Host "Removing $($d.Driver) ($($d.OriginalFileName))"
     pnputil /delete-driver $d.Driver /uninstall /force | Write-Host

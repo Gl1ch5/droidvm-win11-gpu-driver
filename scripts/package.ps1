@@ -1,4 +1,4 @@
-# Runs on windows-latest: builds the driver package from Linux artifacts,
+﻿# Runs on windows-latest: builds the driver package from Linux artifacts,
 # creates the catalog, test-signs everything and compiles the installers.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -65,6 +65,30 @@ Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
 Sign (Join-Path $drv 'virtio_wddm_rs.cat')
 
+# ---- VirtIO-Media (VPU decode + encode MFTs)
+$media = Join-Path $stage 'media'
+$mediaSys = Join-Path $a64 'virtio_media.sys'
+$mediaInf = Join-Path $a64 'virtio_media.inf'
+if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
+    New-Item -ItemType Directory -Force $media | Out-Null
+    Copy-Item $mediaSys, $mediaInf $media
+    foreach ($f in @('mft_h264_encoder_arm64.dll', 'mft_hevc_encoder_arm64.dll')) {
+        $p = Join-Path $a64 $f
+        if (-not (Test-Path $p)) { throw "Missing ARM64 MFT: $p" }
+        Copy-Item $p $media
+    }
+    $x86Out = Join-Path $root 'bin\bin-x86\out\x86'
+    foreach ($f in @('mft_h264_encoder_x86.dll', 'mft_hevc_encoder_x86.dll')) {
+        $p = Join-Path $x86Out $f
+        if (-not (Test-Path $p)) { throw "Missing x86 MFT: $p" }
+        Copy-Item $p $media
+    }
+    Sign (Get-ChildItem $media -Include *.sys, *.dll -Recurse).FullName
+    & $inf2cat.FullName /driver:$media /os:10_GE_ARM64 /uselocaltime
+    if ($LASTEXITCODE) { throw 'Inf2Cat (virtio_media) failed' }
+    Sign (Join-Path $media 'virtio_media.cat')
+}
+
 # ---- installers
 Copy-Item package\install.ps1, package\uninstall.ps1, package\setup.iss, package\uninstall.iss, package\README-install.txt $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
@@ -97,7 +121,9 @@ Sign (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-
 
 Copy-Item (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-Uninstall.exe') $dist
 Copy-Item tools\DroidVM-GPU-Logs.cmd $dist
-Compress-Archive -Path $drv, (Join-Path $stage 'DroidVM-GPU-Test.cer'), package\install.ps1, package\uninstall.ps1 -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
+$zipPaths = @($drv, (Join-Path $stage 'DroidVM-GPU-Test.cer'), 'package\install.ps1', 'package\uninstall.ps1')
+if (Test-Path $media) { $zipPaths += $media }
+Compress-Archive -Path $zipPaths -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
 Get-ChildItem $dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } |
     Set-Content (Join-Path $dist 'SHA256SUMS.txt')
 

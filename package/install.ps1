@@ -47,6 +47,29 @@ try {
         pnputil /scan-devices | Write-Host
     }
 
+    # Install VirtIO-Media VPU driver (PCI\VEN_1AF4&DEV_1070 + ACPI\DRVM0001\MEDIA_HOST + H.264/HEVC encoder MFTs)
+    $mediaInf = Join-Path $Dir 'media\virtio_media.inf'
+    if (Test-Path $mediaInf) {
+        $oldMedia = @()
+        $enumM = (pnputil /enum-drivers) -join "`n"
+        foreach ($block in ($enumM -split "(?m)^\s*$")) {
+            if ($block -match 'Original Name:\s+virtio_media\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+                $oldMedia += $Matches[1]
+            }
+        }
+        Write-Host "Installing VirtIO-Media VPU driver ($mediaInf)..."
+        pnputil /add-driver "$mediaInf" /install | Write-Host
+        if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (virtio_media) failed with code $LASTEXITCODE" }
+        foreach ($oldM in $oldMedia) {
+            Write-Host "Removing superseded media driver package $oldM ..."
+            pnputil /delete-driver $oldM /force | Write-Host
+        }
+        if ($oldMedia.Count -gt 0) {
+            pnputil /add-driver "$mediaInf" /install | Write-Host
+            pnputil /scan-devices | Write-Host
+        }
+    }
+
     # Clear stale DXVK/Mesa shader caches across user & system profiles (including DWM)
     foreach ($cacheRoot in @(
         "$env:LOCALAPPDATA\dxvk",

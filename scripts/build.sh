@@ -60,6 +60,12 @@ PY
   (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
      --features bringup-diagnostics --target-dir target-diag)
   cp "$K/target-diag/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
+  # VirtIO-Media WDM driver (VPU hardware decode + encode)
+  if [ -f "$K/media-wdm/Cargo.toml" ]; then
+    (cd "$K" && cargo build --package virtio-media-wdm --target aarch64-pc-windows-msvc)
+    cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
+    cp "$K/media-wdm/virtio_media.inf" "$OUT/virtio_media.inf"
+  fi
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h
@@ -74,6 +80,13 @@ ddk_headers "$D11/include/winddk" >/dev/null
 LTO=-flto; [ "$ARCH" = x86 ] && LTO=
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
+if [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
+  MFT_CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC"
+  MFT_SRCS="$D11/mft/droidvm_mft_log.c $D11/mft/droidvm_mft_encoder.c $D11/mft/droidvm_mft_class.c $D11/mft/droidvm_mft_reg.c $D11/vmedia_client.c"
+  MFT_LIBS="-lmfplat -lmfuuid -lole32 -luuid -ladvapi32"
+  $PREFIX-clang -shared -o "$OUT/mft_h264_encoder_$TAG.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=encoder -I"$D11" -I"$D11/mft" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
+  $PREFIX-clang -shared -o "$OUT/mft_hevc_encoder_$TAG.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=hevc_encoder -I"$D11" -I"$D11/mft" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
+fi
 endstep
 
 # ---------------------------------------------------------------- D3D12
@@ -137,7 +150,7 @@ rm -rf "$OUT/wddm-inc"
 # Every shipped DLL may only import Windows system DLLs: the driver store has no
 # room for mingw runtimes (a missing libz-1.dll silently broke Turnip in build-5).
 for f in "$OUT"/*.dll; do
-  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase)\.dll$' || true)
+  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|mfplat|evr|avrt)\.dll$' || true)
   [ -z "$bad" ] || { echo "ERROR: $f imports non-system DLLs: $bad"; exit 1; }
 done
 ls -la "$OUT"
