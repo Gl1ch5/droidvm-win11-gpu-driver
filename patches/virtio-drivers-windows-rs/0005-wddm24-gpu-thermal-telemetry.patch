@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index e6bc177..fc43c7d 100644
+index e6bc177..6709e20 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -11,6 +11,7 @@ use core::{
@@ -407,6 +407,21 @@ index e6bc177..fc43c7d 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
+@@ -3365,11 +3671,9 @@ impl Adapter {
+                             D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
+                         };
+ 
+-                        mode_info.Preference = preference;
+-
+-                        //unsafe {
+-                        //    mode_info.__bindgen_anon_1.__bindgen_anon_1.set_Preference(preference);
+-                        //}
++                        unsafe {
++                            mode_info.__bindgen_anon_1.__bindgen_anon_1.set_Preference(preference);
++                        }
+ 
+                         target_mode_set.add_mode_autorelease(mode_info)?;
+                     }
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
 index 05f4513..2c48f7d 100644
 --- a/gpu-wddm/src/lib.rs
