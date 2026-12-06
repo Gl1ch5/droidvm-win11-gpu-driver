@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index 681989d..fd113ee 100644
+index 681989d..2ec3634 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -915,8 +915,21 @@ struct AdapterState {
@@ -121,8 +121,28 @@ index 681989d..fd113ee 100644
              self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
          }
  
+@@ -3319,8 +3397,9 @@ impl Adapter {
+ 
+             *child = unsafe { zeroed() };
+ 
++            let is_internal_panel = is_vga || (i == 0 && host_brightness_supported());
+             child.ChildDeviceType = DXGK_CHILD_DEVICE_TYPE::TypeVideoOutput;
+-            child.ChildCapabilities.HpdAwareness = if is_vga {
++            child.ChildCapabilities.HpdAwareness = if is_internal_panel {
+                 DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessAlwaysConnected
+             } else {
+                 DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessInterruptible
+@@ -3333,7 +3412,7 @@ impl Adapter {
+             // and this doesn't:
+             // *(&mut child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology) = D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL;
+ 
+-            video_output.InterfaceTechnology = if is_vga {
++            video_output.InterfaceTechnology = if is_internal_panel {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL
+             } else {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_OTHER
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 3837195..5cc6b47 100644
+index 3837195..621632d 100644
 --- a/gpu-wddm/src/lib.rs
 +++ b/gpu-wddm/src/lib.rs
 @@ -190,6 +190,7 @@ pub unsafe extern "C" fn driver_entry(
@@ -133,7 +153,7 @@ index 3837195..5cc6b47 100644
  
      initial_data.DxgkDdiQueryAdapterInfo = Some(query_adapter_info);
      initial_data.DxgkDdiEscape = Some(escape);
-@@ -2128,6 +2129,89 @@ unsafe extern "C" fn set_target_adjusted_colorimetry(_adapter: HANDLE, target_id
+@@ -2128,6 +2129,172 @@ unsafe extern "C" fn set_target_adjusted_colorimetry(_adapter: HANDLE, target_id
      STATUS::SUCCESS.to_u32()
  }
  
@@ -180,7 +200,58 @@ index 3837195..5cc6b47 100644
 +    STATUS::SUCCESS.to_u32()
 +}
 +
-+// GUID_DEVINTERFACE_BRIGHTNESS {FDE5BBA4-B3F9-46FB-BDAA-0728CE3100B4}
++unsafe extern "C" fn brightness_get_caps(
++    _context: PVOID,
++    caps: *mut DXGK_BRIGHTNESS_CAPS,
++) -> NTSTATUS {
++    if caps.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    unsafe {
++        core::ptr::write_bytes(caps, 0, 1);
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_set_state(
++    _context: PVOID,
++    _state: *mut DXGK_BRIGHTNESS_STATE,
++) -> NTSTATUS {
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_set_optimization(
++    _context: PVOID,
++    _level: DXGK_BACKLIGHT_OPTIMIZATION_LEVEL,
++) -> NTSTATUS {
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_get_reduction(
++    _context: PVOID,
++    info: *mut DXGK_BACKLIGHT_INFO,
++) -> NTSTATUS {
++    if info.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    let cur = adapter::host_brightness_current() as u32;
++    let level_u16 = ((cur * 65535) / 100) as USHORT;
++    unsafe {
++        core::ptr::write_bytes(info, 0, 1);
++        (*info).BacklightUsersetting = level_u16;
++        (*info).BacklightEffective = level_u16;
++        for i in 0..256usize {
++            let v = ((i * 65535) / 255) as u16;
++            (*info).GammaRamp.Red[i] = v;
++            (*info).GammaRamp.Green[i] = v;
++            (*info).GammaRamp.Blue[i] = v;
++        }
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++// GUID_DEVINTERFACE_BRIGHTNESS   {FDE5BBA4-B3F9-46FB-BDAA-0728CE3100B4}
++// GUID_DEVINTERFACE_BRIGHTNESS_2 {148A3C98-0ECD-465A-B634-B05F195F7739}
 +unsafe extern "C" fn query_interface(adapter: HANDLE, qi: PQUERY_INTERFACE) -> NTSTATUS {
 +    if qi.is_null() {
 +        return STATUS::INVALID_PARAMETER.to_u32();
@@ -189,32 +260,64 @@ index 3837195..5cc6b47 100644
 +    if qi_ref.InterfaceType.is_null() || qi_ref.Interface.is_null() {
 +        return STATUS::INVALID_PARAMETER.to_u32();
 +    }
++    let child_uid = qi_ref.InterfaceSpecificData as usize;
 +    let guid = unsafe { &*qi_ref.InterfaceType };
 +    let is_brightness_v1 = guid.Data1 == 0xFDE5_BBA4
 +        && guid.Data2 == 0xB3F9
 +        && guid.Data3 == 0x46FB
 +        && guid.Data4 == [0xBD, 0xAA, 0x07, 0x28, 0xCE, 0x31, 0x00, 0xB4];
++    let is_brightness_v2 = guid.Data1 == 0x148A_3C98
++        && guid.Data2 == 0x0ECD
++        && guid.Data3 == 0x465A
++        && guid.Data4 == [0xB6, 0x34, 0xB0, 0x5F, 0x19, 0x5F, 0x77, 0x39];
 +
-+    if is_brightness_v1 && adapter::host_brightness_supported() {
-+        let need = size_of::<DXGK_BRIGHTNESS_INTERFACE>();
-+        if qi_ref.Version >= 1 && (qi_ref.Size as usize) >= need {
-+            let iface = DXGK_BRIGHTNESS_INTERFACE {
-+                Size: need as u16,
-+                Version: 1,
-+                Context: adapter,
-+                InterfaceReference: Some(brightness_ref_noop),
-+                InterfaceDereference: Some(brightness_ref_noop),
-+                GetPossibleBrightness: Some(brightness_get_possible),
-+                SetBrightness: Some(brightness_set),
-+                GetBrightness: Some(brightness_get),
-+            };
-+            unsafe {
-+                core::ptr::write_unaligned(qi_ref.Interface as *mut DXGK_BRIGHTNESS_INTERFACE, iface);
++    if child_uid == 0 && adapter::host_brightness_supported() {
++        if is_brightness_v2 {
++            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE_2>();
++            if qi_ref.Version >= 2 && (qi_ref.Size as usize) >= need {
++                let iface = DXGK_BRIGHTNESS_INTERFACE_2 {
++                    Size: need as u16,
++                    Version: 2,
++                    Context: adapter,
++                    InterfaceReference: Some(brightness_ref_noop),
++                    InterfaceDereference: Some(brightness_ref_noop),
++                    GetPossibleBrightness: Some(brightness_get_possible),
++                    SetBrightness: Some(brightness_set),
++                    GetBrightness: Some(brightness_get),
++                    GetBrightnessCaps: Some(brightness_get_caps),
++                    SetBrightnessState: Some(brightness_set_state),
++                    SetBacklightOptimization: Some(brightness_set_optimization),
++                    GetBacklightReduction: Some(brightness_get_reduction),
++                };
++                unsafe {
++                    core::ptr::write_unaligned(qi_ref.Interface as *mut DXGK_BRIGHTNESS_INTERFACE_2, iface);
++                }
++                bringup::event("QueryInterfaceBrightness", 2);
++                return STATUS::SUCCESS.to_u32();
 +            }
-+            bringup::event("QueryInterfaceBrightness", 1);
-+            return STATUS::SUCCESS.to_u32();
++            return STATUS::BUFFER_TOO_SMALL.to_u32();
 +        }
-+        return STATUS::BUFFER_TOO_SMALL.to_u32();
++        if is_brightness_v1 {
++            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE>();
++            if qi_ref.Version >= 1 && (qi_ref.Size as usize) >= need {
++                let iface = DXGK_BRIGHTNESS_INTERFACE {
++                    Size: need as u16,
++                    Version: 1,
++                    Context: adapter,
++                    InterfaceReference: Some(brightness_ref_noop),
++                    InterfaceDereference: Some(brightness_ref_noop),
++                    GetPossibleBrightness: Some(brightness_get_possible),
++                    SetBrightness: Some(brightness_set),
++                    GetBrightness: Some(brightness_get),
++                };
++                unsafe {
++                    core::ptr::write_unaligned(qi_ref.Interface as *mut DXGK_BRIGHTNESS_INTERFACE, iface);
++                }
++                bringup::event("QueryInterfaceBrightness", 1);
++                return STATUS::SUCCESS.to_u32();
++            }
++            return STATUS::BUFFER_TOO_SMALL.to_u32();
++        }
 +    }
 +
 +    STATUS::NOT_SUPPORTED.to_u32()
