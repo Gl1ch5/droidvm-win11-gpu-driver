@@ -39,17 +39,23 @@ if [ "$ARCH" = arm64 ]; then
   step "kernel driver (Rust)"
   K=$SRC/virtio-drivers-windows-rs
   cp "$WINSDK/ewdk.env" "$K/ewdk.env"
-  # Upstream config only has the x86_64 target: add the same for aarch64.
-  if ! grep -q 'aarch64-pc-windows-msvc' "$K/.cargo/config.toml"; then
-    python3 - "$K/.cargo/config.toml" <<'PY'
+  # Build VirtIO-Media WDM driver (KMDF, /ENTRY:FxDriverEntry in media-wdm/build.rs)
+  # BEFORE rewriting [target.aarch64-pc-windows-msvc] with gpu-wddm's /ENTRY:driver_entry.
+  if [ -f "$K/media-wdm/Cargo.toml" ]; then
+    (cd "$K" && cargo build --package virtio-media-wdm --target aarch64-pc-windows-msvc)
+    cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
+    cp "$K/media-wdm/virtio_media.inf" "$OUT/virtio_media.inf"
+  fi
+  # Rewrite [target.aarch64-pc-windows-msvc] with gpu-wddm's kernel linker flags.
+  python3 - "$K/.cargo/config.toml" <<'PY'
 import re, sys
 p = sys.argv[1]; s = open(p).read()
+s = re.sub(r'\[target\.aarch64-pc-windows-msvc\].*?\n\]\n?', '', s, flags=re.S)
 m = re.search(r'\[target\.x86_64-pc-windows-msvc\].*?\n\]\n', s, re.S)
 s = s.replace('target = "x86_64-pc-windows-msvc"', 'target = "aarch64-pc-windows-msvc"')
 s = s.replace(m.group(0), m.group(0) + "\n" + m.group(0).replace("x86_64", "aarch64"))
 open(p, "w").write(s)
 PY
-  fi
   mkdir -p "$OUT/include"
   cbindgen --config "$K/gpu-wddm/cbindgen.toml" "$K/gpu-wddm/src/uapi.rs" > "$OUT/include/virtio_wddm_uapi.h"
   (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc)
@@ -60,12 +66,6 @@ PY
   (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
      --features bringup-diagnostics --target-dir target-diag)
   cp "$K/target-diag/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
-  # VirtIO-Media WDM driver (VPU hardware decode + encode)
-  if [ -f "$K/media-wdm/Cargo.toml" ]; then
-    (cd "$K" && cargo build --package virtio-media-wdm --target aarch64-pc-windows-msvc)
-    cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
-    cp "$K/media-wdm/virtio_media.inf" "$OUT/virtio_media.inf"
-  fi
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h
