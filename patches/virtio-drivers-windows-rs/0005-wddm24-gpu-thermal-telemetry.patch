@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index e6bc177..a4c1f07 100644
+index e6bc177..3f3df0c 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -11,6 +11,7 @@ use core::{
@@ -24,7 +24,7 @@ index e6bc177..a4c1f07 100644
          mm_map_locked_pages_specify_cache,
          mm_unmap_locked_pages,
      },
-@@ -908,6 +914,230 @@ struct AdapterState {
+@@ -908,6 +914,229 @@ struct AdapterState {
  }
  
  const VIRTIO_GPU_ADAPTER_TAG: u64 = u64::from_ne_bytes(*b"VGPUADAP");
@@ -191,7 +191,6 @@ index e6bc177..a4c1f07 100644
 +
 +        let state_ptr: *mut ThermalWorkerState = &mut *state;
 +        fn worker_main(ctx: &mut ThermalWorkerState) {
-+            let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
 +            while !ctx.stop.load(Ordering::Acquire) {
 +                let _ = ctx.wake.wait(NtTime::infinite());
 +                if ctx.stop.load(Ordering::Acquire) {
@@ -255,7 +254,7 @@ index e6bc177..a4c1f07 100644
  
  #[repr(C)]
  #[derive(Tagged)]
-@@ -918,6 +1148,7 @@ pub struct Adapter {
+@@ -918,6 +1147,7 @@ pub struct Adapter {
      device: NonNull<UnsafeCell<DEVICE_OBJECT>>,
      state: InitOption<AdapterState>,
      flip_timer: Option<FlipTimer>,
@@ -263,7 +262,7 @@ index e6bc177..a4c1f07 100644
      /// Callback data needed to rebuild the transport after a TDR reset.
      start_info: Option<DXGK_START_INFO>,
      start_interface: Option<DXGKRNL_INTERFACE>,
-@@ -1049,6 +1280,7 @@ impl Adapter {
+@@ -1049,6 +1279,7 @@ impl Adapter {
              device: device,
              state <- InitOption::none(),
              flip_timer: None,
@@ -271,7 +270,7 @@ index e6bc177..a4c1f07 100644
              start_info: None,
              start_interface: None,
          }? NtStatus)
-@@ -1352,6 +1584,11 @@ impl Adapter {
+@@ -1352,6 +1583,11 @@ impl Adapter {
  
          self.flip_timer = Some(flip_timer);
  
@@ -283,20 +282,7 @@ index e6bc177..a4c1f07 100644
          if is_vga {
              state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
          }
-@@ -1391,7 +1628,11 @@ impl Adapter {
- 
-                 // TODO: choose v2/v1.3 dynamically based on the OS version
-                 // Or maybe add a feature flag to build either WDDM1 or WDDM2 driver
--                driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2;
-+                driver_caps.WDDMVersion = if crate::WDDM24_ENABLED.load(Ordering::Relaxed) {
-+                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4
-+                } else {
-+                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2
-+                };
-                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2_3;
-                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv1_3;
-                 driver_caps.HighestAcceptableAddress.QuadPart = -1i64;
-@@ -1565,13 +1806,59 @@ impl Adapter {
+@@ -1565,13 +1801,59 @@ impl Adapter {
                  Ok(())
              },
  
@@ -358,7 +344,7 @@ index e6bc177..a4c1f07 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_GPUMMUCAPS => {
-@@ -1620,6 +1907,12 @@ impl Adapter {
+@@ -1620,6 +1902,12 @@ impl Adapter {
          let escape_tag = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, u64)?;
  
          match *escape_tag {
@@ -371,7 +357,7 @@ index e6bc177..a4c1f07 100644
              ESCAPE_GUEST_ALLOC_CAPS_TAG => {
                  let caps = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, GuestAllocCaps)?;
                  caps.supported = state.negotiated_features.contains(Features::CREATE_GUEST_HANDLE) as u32;
-@@ -1975,6 +2268,9 @@ impl Adapter {
+@@ -1975,6 +2263,9 @@ impl Adapter {
      pub fn stop(&mut self) -> Result<(), NtStatus> {
          trace!("{}", function!());
  
@@ -381,45 +367,16 @@ index e6bc177..a4c1f07 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
-diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 05f4513..545fba2 100644
---- a/gpu-wddm/src/lib.rs
-+++ b/gpu-wddm/src/lib.rs
-@@ -154,6 +154,8 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
- #[global_allocator]
- static GLOBAL_ALLOC: WdkAllocator = WdkAllocator;
+diff --git a/gpu-wddm/src/queue.rs b/gpu-wddm/src/queue.rs
+index f35aa56..ae617ba 100644
+--- a/gpu-wddm/src/queue.rs
++++ b/gpu-wddm/src/queue.rs
+@@ -2144,7 +2144,7 @@ impl GpuChannel {
+         map_virtio_error!(hdr.check_type(commands::Command::OK_CAPSET))?;
  
-+pub(crate) static WDDM24_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-+
- #[unsafe(no_mangle)]
- pub unsafe extern "C" fn driver_entry(
-     driver: *mut DRIVER_OBJECT,
-@@ -171,8 +173,7 @@ pub unsafe extern "C" fn driver_entry(
-     const _: () = assert!(size_of::<DXGK_DRIVERCAPS>() == 0x240);
- 
-     let mut initial_data : DRIVER_INITIALIZATION_DATA = unsafe { zeroed() };
--    //initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_3;
--    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
-+    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4;
- 
-     initial_data.DxgkDdiAddDevice = Some(add_device);
-     initial_data.DxgkDdiStartDevice = Some(start_device);
-@@ -275,8 +276,17 @@ pub unsafe extern "C" fn driver_entry(
-     //initial_data.DxgkDdiSwitchToHwContextList = Some(switch_to_hw_context_list);
-     //initial_data.DxgkDdiResetHwEngine = Some(reset_hw_engine);
- 
--    let status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
-+    let mut status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
-+    if status.is_success() {
-+        WDDM24_ENABLED.store(true, Ordering::Relaxed);
-+    } else {
-+        warn!("WDDM 2.4 DxgkInitialize failed ({:x?}), falling back to WDDM 2.0", status);
-+        initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
-+        status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
-+        WDDM24_ENABLED.store(false, Ordering::Relaxed);
-+    }
-     bringup::record("DxgkInitializeStatus", status.0.to_u32());
-+    bringup::record("Wddm24Enabled", WDDM24_ENABLED.load(Ordering::Relaxed) as u32);
- 
-     if !status.is_success() {
-         error!("failed to initialize: {:x?}", status);
+         let bytes = output.into_boxed(size_of::<commands::CtrlHeader>())?;
+-        if matches!(id, CapsetId::Drm) {
++        if matches!(id, CapsetId::Drm) && info.version == 0 {
+             self.data.backing_chunk.store(crate::guest_backing::host_chunk(&bytes) as u32, Ordering::Relaxed);
+         }
+         Ok(bytes)
