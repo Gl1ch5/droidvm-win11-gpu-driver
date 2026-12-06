@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index e6bc177..6709e20 100644
+index e6bc177..25b0ab7 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -11,6 +11,7 @@ use core::{
@@ -282,7 +282,27 @@ index e6bc177..6709e20 100644
          if is_vga {
              state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
          }
-@@ -1385,13 +1621,19 @@ impl Adapter {
+@@ -1367,6 +1603,19 @@ impl Adapter {
+ 
+     pub fn query_info(&self, query_info: &DXGKARG_QUERYADAPTERINFO) -> Result<(), NtStatus> {
+         trace!("{}: {:?}", function!(), query_info.Type);
++        // DXGKQAITYPE_WDDMDEVICECAPS (29) may be queried after AddDevice and before StartDevice.
++        if query_info.Type == DXGK_QUERYADAPTERINFOTYPE(29) {
++            if !query_info.pOutputData.is_null() && query_info.OutputDataSize >= size_of::<DXGK_WDDMVERSION>() as u32 {
++                let ver = if crate::WDDM24_ENABLED.load(Ordering::Relaxed) {
++                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4
++                } else {
++                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2
++                };
++                unsafe { core::ptr::write_unaligned(query_info.pOutputData as *mut DXGK_WDDMVERSION, ver); }
++                return Ok(());
++            }
++            return Err(NtStatus(STATUS::BUFFER_TOO_SMALL));
++        }
+         let state = check_state!(self)?;
+ 
+         match query_info.Type {
+@@ -1385,13 +1634,19 @@ impl Adapter {
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_DRIVERCAPS => {
@@ -306,7 +326,7 @@ index e6bc177..6709e20 100644
                  //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2_3;
                  //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv1_3;
                  driver_caps.HighestAcceptableAddress.QuadPart = -1i64;
-@@ -1444,6 +1686,15 @@ impl Adapter {
+@@ -1444,6 +1699,15 @@ impl Adapter {
                  driver_caps.PointerCaps.set_Color(true);
                  driver_caps.PointerCaps.set_MaskedColor(true);
  
@@ -322,7 +342,7 @@ index e6bc177..6709e20 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_QUERYSEGMENT3 => {
-@@ -1565,13 +1816,59 @@ impl Adapter {
+@@ -1565,13 +1829,59 @@ impl Adapter {
                  Ok(())
              },
  
@@ -384,7 +404,7 @@ index e6bc177..6709e20 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_GPUMMUCAPS => {
-@@ -1620,6 +1917,12 @@ impl Adapter {
+@@ -1620,6 +1930,12 @@ impl Adapter {
          let escape_tag = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, u64)?;
  
          match *escape_tag {
@@ -397,7 +417,7 @@ index e6bc177..6709e20 100644
              ESCAPE_GUEST_ALLOC_CAPS_TAG => {
                  let caps = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, GuestAllocCaps)?;
                  caps.supported = state.negotiated_features.contains(Features::CREATE_GUEST_HANDLE) as u32;
-@@ -1975,6 +2278,9 @@ impl Adapter {
+@@ -1975,6 +2291,9 @@ impl Adapter {
      pub fn stop(&mut self) -> Result<(), NtStatus> {
          trace!("{}", function!());
  
@@ -407,7 +427,7 @@ index e6bc177..6709e20 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
-@@ -3365,11 +3671,9 @@ impl Adapter {
+@@ -3365,11 +3684,11 @@ impl Adapter {
                              D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
                          };
  
@@ -417,13 +437,15 @@ index e6bc177..6709e20 100644
 -                        //    mode_info.__bindgen_anon_1.__bindgen_anon_1.set_Preference(preference);
 -                        //}
 +                        unsafe {
-+                            mode_info.__bindgen_anon_1.__bindgen_anon_1.set_Preference(preference);
++                            // WDDM 2.2+: WireFormatAndPreference = Preference (bits 0..1) | Rgb (bits 2..7, 0x02 = 8 bpc)
++                            mode_info.__bindgen_anon_1.WireFormatAndPreference.Value =
++                                ((preference.0 as u32) & 0x3) | (0x02 << 2);
 +                        }
  
                          target_mode_set.add_mode_autorelease(mode_info)?;
                      }
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 05f4513..2c48f7d 100644
+index 05f4513..2e45cda 100644
 --- a/gpu-wddm/src/lib.rs
 +++ b/gpu-wddm/src/lib.rs
 @@ -154,6 +154,8 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
@@ -449,7 +471,38 @@ index 05f4513..2c48f7d 100644
  
      initial_data.DxgkDdiAddDevice = Some(add_device);
      initial_data.DxgkDdiStartDevice = Some(start_device);
-@@ -275,8 +276,17 @@ pub unsafe extern "C" fn driver_entry(
+@@ -242,14 +243,15 @@ pub unsafe extern "C" fn driver_entry(
+     initial_data.DxgkDdiControlInterrupt = Some(control_interrupt);
+     initial_data.DxgkDdiGetScanLine = Some(get_scan_line);
+ 
+-    initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay = Some(set_vidpn_source_address_with_multiplane_overlay);
++    // Leave MPO DDIs unset (SupportMultiPlaneOverlay = 0); WDDM 2.2+ rejects partial MPO1/2 without MPO3/GetMultiPlaneOverlayCaps.
++    // initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay = Some(set_vidpn_source_address_with_multiplane_overlay);
+ 
+     // WDDMv1.3
+     initial_data.DxgkDdiGetNodeMetadata = Some(get_node_metadata);
+     initial_data.DxgkDdiControlInterrupt2 = Some(control_interrupt2);
+     initial_data.DxgkDdiFormatHistoryBuffer = Some(format_history_buffer);
+     initial_data.DxgkDdiCalibrateGpuClock = Some(calibrate_gpu_clock);
+-    initial_data.DxgkDdiCheckMultiPlaneOverlaySupport = Some(check_multiplane_overlay_support);
++    // initial_data.DxgkDdiCheckMultiPlaneOverlaySupport = Some(check_multiplane_overlay_support);
+ 
+     // WDDMv2
+     //initial_data.DxgkDdiRenderGdi = Some(render_gdi);
+@@ -258,10 +260,10 @@ pub unsafe extern "C" fn driver_entry(
+     initial_data.DxgkDdiGetRootPageTableSize = Some(get_root_page_table_size);
+     initial_data.DxgkDdiMapCpuHostAperture = Some(map_cpu_host_aperture);
+     initial_data.DxgkDdiUnmapCpuHostAperture = Some(unmap_cpu_host_aperture);
+-    initial_data.DxgkDdiCheckMultiPlaneOverlaySupport2 = Some(check_multiplane_overlay_support2);
++    // initial_data.DxgkDdiCheckMultiPlaneOverlaySupport2 = Some(check_multiplane_overlay_support2);
+     initial_data.DxgkDdiCreateProcess = Some(create_process);
+     initial_data.DxgkDdiDestroyProcess = Some(destroy_process);
+-    initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay2 = Some(set_vidpn_source_address_with_multiplane_overlay2);
++    // initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay2 = Some(set_vidpn_source_address_with_multiplane_overlay2);
+     initial_data.DxgkDdiPowerRuntimeSetDeviceHandle = Some(power_runtime_set_device_handle);
+     initial_data.DxgkDdiSetStablePowerState = Some(set_stable_power_state);
+     initial_data.DxgkDdiSetVideoProtectedRegion = Some(set_video_protected_region);
+@@ -275,8 +277,17 @@ pub unsafe extern "C" fn driver_entry(
      //initial_data.DxgkDdiSwitchToHwContextList = Some(switch_to_hw_context_list);
      //initial_data.DxgkDdiResetHwEngine = Some(reset_hw_engine);
  
