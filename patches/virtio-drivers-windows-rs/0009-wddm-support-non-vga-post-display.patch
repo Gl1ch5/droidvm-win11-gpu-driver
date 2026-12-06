@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index 2ec3634..d2c2332 100644
+index 2ec3634..79e182a 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -1675,8 +1675,11 @@ impl Adapter {
@@ -34,3 +34,15 @@ index 2ec3634..d2c2332 100644
  
          self.stop()?;
  
+@@ -3412,8 +3415,10 @@ impl Adapter {
+             // and this doesn't:
+             // *(&mut child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology) = D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL;
+ 
+-            video_output.InterfaceTechnology = if is_internal_panel {
++            video_output.InterfaceTechnology = if is_vga {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL
++            } else if is_internal_panel {
++                D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_DISPLAYPORT_EMBEDDED
+             } else {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_OTHER
+             };
