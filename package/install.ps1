@@ -21,33 +21,8 @@ try {
         Set-Content (Join-Path (Split-Path $log) 'testsigning-enabled-by-us') '1'
     }
 
-    # Record existing virtio_wddm_rs.inf packages BEFORE adding the new one.
-    # Never /uninstall the live device first (which can leave PCI\VEN_1AF4&DEV_1050
-    # unbound across reboot); stage & install the new INF first, then prune old
-    # driver-store entries and re-install so Windows binds the new version cleanly.
-    $oldInfs = @()
-    $enum = (pnputil /enum-drivers) -join "`n"
-    foreach ($block in ($enum -split "(?m)^\s*$")) {
-        if ($block -match 'Original Name:\s+virtio_wddm_rs\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
-            $oldInfs += $Matches[1]
-        }
-    }
-
-    $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
-    pnputil /add-driver "$inf" /install | Write-Host
-    # 0 = ok, 3010 = ok, reboot required; 259 = no matching device (still staged)
-    if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil failed with code $LASTEXITCODE" }
-
-    foreach ($oldInf in $oldInfs) {
-        Write-Host "Removing superseded driver package $oldInf ..."
-        pnputil /delete-driver $oldInf /force | Write-Host
-    }
-    if ($oldInfs.Count -gt 0) {
-        pnputil /add-driver "$inf" /install | Write-Host
-        pnputil /scan-devices | Write-Host
-    }
-
-    # Install VirtIO-Media VPU driver (PCI\VEN_1AF4&DEV_1070 + ACPI\DRVM0001\MEDIA_HOST + H.264/HEVC encoder MFTs)
+    # Install VirtIO-Media VPU driver FIRST (before swapping the live WDDM GPU driver,
+    # which can interrupt the hidden installer session on some builds).
     $mediaInf = Join-Path $Dir 'media\virtio_media.inf'
     if (Test-Path $mediaInf) {
         $oldMedia = @()
@@ -89,5 +64,32 @@ try {
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /t REG_DWORD /d 20 /f | Out-Null
     [Environment]::SetEnvironmentVariable('VDRM_WDDM_VIRTUAL_TIMEOUT_MS', '20000', 'Machine')
     Write-Host 'Applied TDR timeout defaults (TdrDelay=10s, TdrDdiDelay=20s).'
+
+    # Record existing virtio_wddm_rs.inf packages BEFORE adding the new one.
+    # Never /uninstall the live device first (which can leave PCI\VEN_1AF4&DEV_1050
+    # unbound across reboot); stage & install the new INF first, then prune old
+    # driver-store entries and re-install so Windows binds the new version cleanly.
+    $oldInfs = @()
+    $enum = (pnputil /enum-drivers) -join "`n"
+    foreach ($block in ($enum -split "(?m)^\s*$")) {
+        if ($block -match 'Original Name:\s+virtio_wddm_rs\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+            $oldInfs += $Matches[1]
+        }
+    }
+
+    $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
+    pnputil /add-driver "$inf" /install | Write-Host
+    # 0 = ok, 3010 = ok, reboot required; 259 = no matching device (still staged)
+    if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil failed with code $LASTEXITCODE" }
+
+    foreach ($oldInf in $oldInfs) {
+        Write-Host "Removing superseded driver package $oldInf ..."
+        pnputil /delete-driver $oldInf /force | Write-Host
+    }
+    if ($oldInfs.Count -gt 0) {
+        pnputil /add-driver "$inf" /install | Write-Host
+        pnputil /scan-devices | Write-Host
+    }
+
     Write-Host 'Done. Reboot is required.'
 } finally { Stop-Transcript | Out-Null }
