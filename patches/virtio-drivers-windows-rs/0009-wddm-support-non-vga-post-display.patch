@@ -1,0 +1,36 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 2ec3634..d2c2332 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1675,8 +1675,11 @@ impl Adapter {
+             self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
+         }
+ 
+-        if is_vga {
+-            state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
++        if let Ok(info) = state.queue_handler.dxgk_interface().acquire_post_display_ownership() {
++            if info.Width > 0 && info.Height > 0 {
++                state.system_display_info = Some(info);
++                crate::bringup::record("PostDisplayAcquired", info.Width);
++            }
+         }
+ 
+         //Err(NtStatus(STATUS::UNSUCCESSFUL))
+@@ -1778,7 +1781,7 @@ impl Adapter {
+ 
+                 driver_caps.GpuEngineTopology.NbAsymetricProcessingNodes = Engine::TOTAL_COUNT;
+                 driver_caps.SupportSmoothRotation = false as _;
+-                driver_caps.SupportNonVGA = state.is_vga as _;
++                driver_caps.SupportNonVGA = true as _;
+ 
+                 driver_caps.MaxPointerWidth = 64;
+                 driver_caps.MaxPointerHeight = 64;
+@@ -2486,7 +2489,7 @@ impl Adapter {
+     pub fn stop_and_release(&mut self) -> Result<DXGK_DISPLAY_INFORMATION, NtStatus> {
+         trace!("{}", function!());
+         let state = check_state!(self)?;
+-        let info = state.system_display_info.unwrap();
++        let info = state.system_display_info.unwrap_or_else(|| unsafe { zeroed() });
+ 
+         self.stop()?;
+ 
