@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index e6bc177..3f3df0c 100644
+index e6bc177..fc43c7d 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -11,6 +11,7 @@ use core::{
@@ -282,7 +282,47 @@ index e6bc177..3f3df0c 100644
          if is_vga {
              state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
          }
-@@ -1565,13 +1801,59 @@ impl Adapter {
+@@ -1385,13 +1621,19 @@ impl Adapter {
+                 Ok(())
+             },
+             DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_DRIVERCAPS => {
+-                let driver_caps: &mut DXGK_DRIVERCAPS = check_buffer_size!(query_info.pOutputData, query_info.OutputDataSize, DXGK_DRIVERCAPS)?;
+-
+-                unsafe { *driver_caps = zeroed(); }
++                if query_info.pOutputData.is_null() || query_info.OutputDataSize < 0x240 {
++                    return Err(NtStatus(STATUS::BUFFER_TOO_SMALL));
++                }
++                let mut driver_caps_val: DXGK_DRIVERCAPS = unsafe { zeroed() };
++                let driver_caps = &mut driver_caps_val;
+ 
+                 // TODO: choose v2/v1.3 dynamically based on the OS version
+                 // Or maybe add a feature flag to build either WDDM1 or WDDM2 driver
+-                driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2;
++                driver_caps.WDDMVersion = if crate::WDDM24_ENABLED.load(Ordering::Relaxed) {
++                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4
++                } else {
++                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2
++                };
+                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2_3;
+                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv1_3;
+                 driver_caps.HighestAcceptableAddress.QuadPart = -1i64;
+@@ -1444,6 +1686,15 @@ impl Adapter {
+                 driver_caps.PointerCaps.set_Color(true);
+                 driver_caps.PointerCaps.set_MaskedColor(true);
+ 
++                let copy_len = (query_info.OutputDataSize as usize).min(size_of::<DXGK_DRIVERCAPS>());
++                unsafe {
++                    core::ptr::copy_nonoverlapping(
++                        (&driver_caps_val as *const DXGK_DRIVERCAPS) as *const u8,
++                        query_info.pOutputData as *mut u8,
++                        copy_len,
++                    );
++                }
++
+                 Ok(())
+             },
+             DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_QUERYSEGMENT3 => {
+@@ -1565,13 +1816,59 @@ impl Adapter {
                  Ok(())
              },
  
@@ -344,7 +384,7 @@ index e6bc177..3f3df0c 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_GPUMMUCAPS => {
-@@ -1620,6 +1902,12 @@ impl Adapter {
+@@ -1620,6 +1917,12 @@ impl Adapter {
          let escape_tag = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, u64)?;
  
          match *escape_tag {
@@ -357,7 +397,7 @@ index e6bc177..3f3df0c 100644
              ESCAPE_GUEST_ALLOC_CAPS_TAG => {
                  let caps = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, GuestAllocCaps)?;
                  caps.supported = state.negotiated_features.contains(Features::CREATE_GUEST_HANDLE) as u32;
-@@ -1975,6 +2263,9 @@ impl Adapter {
+@@ -1975,6 +2278,9 @@ impl Adapter {
      pub fn stop(&mut self) -> Result<(), NtStatus> {
          trace!("{}", function!());
  
@@ -367,6 +407,52 @@ index e6bc177..3f3df0c 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+index 05f4513..2c48f7d 100644
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -154,6 +154,8 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
+ #[global_allocator]
+ static GLOBAL_ALLOC: WdkAllocator = WdkAllocator;
+ 
++pub(crate) static WDDM24_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn driver_entry(
+     driver: *mut DRIVER_OBJECT,
+@@ -168,11 +170,10 @@ pub unsafe extern "C" fn driver_entry(
+ 
+     warn!("starting VirtIO GPU {BUILD_VERSION} ({BUILD_DATE})");
+ 
+-    const _: () = assert!(size_of::<DXGK_DRIVERCAPS>() == 0x240);
++    const _: () = assert!(size_of::<DXGK_DRIVERCAPS>() >= 0x240);
+ 
+     let mut initial_data : DRIVER_INITIALIZATION_DATA = unsafe { zeroed() };
+-    //initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_3;
+-    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4;
+ 
+     initial_data.DxgkDdiAddDevice = Some(add_device);
+     initial_data.DxgkDdiStartDevice = Some(start_device);
+@@ -275,8 +276,17 @@ pub unsafe extern "C" fn driver_entry(
+     //initial_data.DxgkDdiSwitchToHwContextList = Some(switch_to_hw_context_list);
+     //initial_data.DxgkDdiResetHwEngine = Some(reset_hw_engine);
+ 
+-    let status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++    let mut status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++    if status.is_success() {
++        WDDM24_ENABLED.store(true, Ordering::Relaxed);
++    } else {
++        warn!("WDDM 2.4 DxgkInitialize failed ({:x?}), falling back to WDDM 2.0", status);
++        initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++        status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++        WDDM24_ENABLED.store(false, Ordering::Relaxed);
++    }
+     bringup::record("DxgkInitializeStatus", status.0.to_u32());
++    bringup::record("Wddm24Enabled", WDDM24_ENABLED.load(Ordering::Relaxed) as u32);
+ 
+     if !status.is_success() {
+         error!("failed to initialize: {:x?}", status);
 diff --git a/gpu-wddm/src/queue.rs b/gpu-wddm/src/queue.rs
 index f35aa56..ae617ba 100644
 --- a/gpu-wddm/src/queue.rs
@@ -380,3 +466,16 @@ index f35aa56..ae617ba 100644
              self.data.backing_chunk.store(crate::guest_backing::host_chunk(&bytes) as u32, Ordering::Relaxed);
          }
          Ok(bytes)
+diff --git a/util/ewdk/src/lib.rs b/util/ewdk/src/lib.rs
+index 09188ef..049c79a 100644
+--- a/util/ewdk/src/lib.rs
++++ b/util/ewdk/src/lib.rs
+@@ -105,7 +105,7 @@ pub fn ewdk() -> EwdkConfig {
+     ewdk_config
+ }
+ 
+-const DXGKDDI_INTERFACE_VERSION: &'static str = "DXGKDDI_INTERFACE_VERSION_WDDM2_0";
++const DXGKDDI_INTERFACE_VERSION: &'static str = "DXGKDDI_INTERFACE_VERSION_WDDM2_4";
+ 
+ pub fn ewdk_cc() -> cc::Build {
+     let ewdk_config = ewdk();
