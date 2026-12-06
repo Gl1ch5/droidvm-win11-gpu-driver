@@ -496,7 +496,7 @@ index e6bc177..3171a21 100644
                          target_mode_set.add_mode_autorelease(mode_info)?;
                      }
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 05f4513..7b1fa6c 100644
+index 05f4513..996dd55 100644
 --- a/gpu-wddm/src/lib.rs
 +++ b/gpu-wddm/src/lib.rs
 @@ -154,6 +154,8 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
@@ -624,7 +624,7 @@ index 05f4513..7b1fa6c 100644
 +}
 +
 +unsafe extern "C" fn set_timings_from_vidpn(adapter: HANDLE, arg: *mut DXGKARG_SETTIMINGSFROMVIDPN) -> NTSTATUS {
-+    let gpu = check_handle!(mut adapter: Adapter);
++    let gpu = check_handle!(adapter: Adapter);
 +    let arg = check_arg!(mut arg);
 +    bringup::event("SetTimingsFromVidPn", arg.PathCount);
 +    let st = match gpu.set_timings_from_vidpn(arg) {
