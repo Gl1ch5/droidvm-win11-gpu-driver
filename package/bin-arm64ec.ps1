@@ -52,9 +52,9 @@ try {
     if (Test-Path -LiteralPath $arm64Cl) {
         $emptyC = Join-Path $work 'empty.c'
         Set-Content -Path $emptyC -Value '/* arm64x pure forwarder placeholder */' -Encoding ASCII
-        & $arm64Cl /nologo /c "/Fo$emptyArm64" $emptyC 2>&1 | Out-Host
+        & $arm64Cl /nologo /Zl /c "/Fo$emptyArm64" $emptyC 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "cl.exe empty_arm64.obj failed" }
-        & $arm64Cl /nologo /c /arm64EC "/Fo$emptyEc" $emptyC 2>&1 | Out-Host
+        & $arm64Cl /nologo /Zl /c /arm64EC "/Fo$emptyEc" $emptyC 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "cl.exe empty_arm64ec.obj failed" }
         Write-Host "Built ARM64X placeholder objs with MSVC cl.exe"
     } else {
@@ -128,10 +128,11 @@ try {
         & $libX64 /NOLOGO /MACHINE:X64 "/DEF:$tEcDef" "/OUT:$libEc" 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "lib.exe X64 failed for $base" }
 
-        & $linkArm64 /NOLOGO /DLL /NOENTRY /MACHINE:ARM64X `
+        $fwdImp = Join-Path $work "${base}_fwd.lib"
+        & $linkArm64 /NOLOGO /DLL /NOENTRY /NODEFAULTLIB /MACHINE:ARM64X `
             "/DEFARM64NATIVE:$fA64Def" "/DEF:$fEcDef" `
             $emptyArm64 $emptyEc $libA64 $libEc `
-            "/OUT:$origDll" 2>&1 | Out-Host
+            "/IMPLIB:$fwdImp" "/OUT:$origDll" 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "link /MACHINE:ARM64X failed for $base" }
 
         $hdrs = & $dumpbin /NOLOGO /HEADERS $origDll | Select-String -Pattern "ARM64X|Dynamic value|machine"
