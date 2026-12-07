@@ -108,6 +108,7 @@ jobs:
             out/${{ matrix.arch }}/*.dll
             out/${{ matrix.arch }}/*.sys
             out/${{ matrix.arch }}/*.pdb
+            out/${{ matrix.arch }}/*.inf
             src/REVISIONS.md
           if-no-files-found: error
 

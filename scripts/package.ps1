@@ -65,6 +65,23 @@ Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
 Sign (Join-Path $drv 'virtio_wddm_rs.cat')
 
+# ---- virtio-media (VPU) driver, when the build produced it
+$mediaSys = Join-Path $a64 'virtio_media.sys'
+$media = Join-Path $stage 'media'
+if (Test-Path $mediaSys) {
+    New-Item -ItemType Directory -Force $media | Out-Null
+    Copy-Item $mediaSys $media
+    # Decode only: the encoder MFT DLLs are not built, so drop their files and registration.
+    $minf = (Get-Content (Join-Path $a64 'virtio_media.inf')) |
+        Where-Object { $_ -notmatch '^\s*mft_\w+\.dll' } |
+        ForEach-Object { $_ -replace ',\s*VirtioMedia_Mft_AddReg', '' }
+    [IO.File]::WriteAllText((Join-Path $media 'virtio_media.inf'), (($minf -join "`r`n") + "`r`n"), [Text.Encoding]::ASCII)
+    Sign (Join-Path $media 'virtio_media.sys')
+    & $inf2cat.FullName /driver:$media /os:10_GE_ARM64 /uselocaltime
+    if ($LASTEXITCODE) { throw 'Inf2Cat (media) failed' }
+    Sign (Join-Path $media 'virtio_media.cat')
+}
+
 # ---- installers
 Copy-Item package\install.ps1, package\uninstall.ps1, package\setup.iss, package\uninstall.iss, package\README-install.txt $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
@@ -97,7 +114,9 @@ Sign (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-
 
 Copy-Item (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-Uninstall.exe') $dist
 Copy-Item tools\DroidVM-GPU-Logs.cmd $dist
-Compress-Archive -Path $drv, (Join-Path $stage 'DroidVM-GPU-Test.cer'), package\install.ps1, package\uninstall.ps1 -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
+$zipItems = @($drv, (Join-Path $stage 'DroidVM-GPU-Test.cer'), 'package\install.ps1', 'package\uninstall.ps1')
+if (Test-Path $media) { $zipItems += $media }
+Compress-Archive -Path $zipItems -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
 Get-ChildItem $dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } |
     Set-Content (Join-Path $dist 'SHA256SUMS.txt')
 

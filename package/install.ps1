@@ -25,5 +25,11 @@ try {
     pnputil /add-driver "$inf" /install | Write-Host
     # 0 = ok, 3010 = ok, reboot required; 259 = no matching device (still staged)
     if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil failed with code $LASTEXITCODE" }
+    # virtio-media (VPU) driver: binds only when the VM has VPU enabled (259 = staged, no device yet).
+    $mediaInf = Join-Path $Dir 'media\virtio_media.inf'
+    if (Test-Path $mediaInf) {
+        pnputil /add-driver "$mediaInf" /install | Write-Host
+        if ($LASTEXITCODE -notin 0, 3010, 259) { Write-Host "virtio-media install returned $LASTEXITCODE" }
+    }
     Write-Host 'Done. Reboot is required.'
 } finally { Stop-Transcript | Out-Null }

@@ -60,6 +60,12 @@ PY
   (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
      --features bringup-diagnostics --target-dir target-diag)
   cp "$K/target-diag/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
+  # virtio-media (VPU) KMDF driver, present on the wip/winvpu branch.
+  if [ -d "$K/media-wdm" ]; then
+    (cd "$K" && cargo build --package virtio-media-wdm --target aarch64-pc-windows-msvc)
+    cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
+    cp "$K/media-wdm/virtio_media.inf" "$OUT/virtio_media.inf"
+  fi
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h

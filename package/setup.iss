@@ -31,6 +31,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "media\*"; DestDir: "{app}\media"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "DroidVM-GPU-Test.cer"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion

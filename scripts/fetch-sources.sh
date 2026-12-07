@@ -16,7 +16,11 @@ clone() { # url dir [branch]
     git clone -q --depth 1 ${3:+-b "$3"} "$1" "$2"
   fi
 }
-for r in virtio-drivers-windows-rs virtio-d3d11 virtio-d3d12 vkd3d-proton mesa; do
+KMD_BRANCH=${KMD_BRANCH:-$DROIDVM_BRANCH}
+D3D11_BRANCH=${D3D11_BRANCH:-$DROIDVM_BRANCH}
+clone https://github.com/Droid-VM/virtio-drivers-windows-rs virtio-drivers-windows-rs "$KMD_BRANCH"
+clone https://github.com/Droid-VM/virtio-d3d11 virtio-d3d11 "$D3D11_BRANCH"
+for r in virtio-d3d12 vkd3d-proton mesa; do
   clone "https://github.com/Droid-VM/$r" "$r" "$DROIDVM_BRANCH"
 done
 
@@ -33,7 +37,13 @@ done
 # virtio-d3d11: its dxvk submodule commit only exists in the Droid-VM fork.
 if [ ! -f virtio-d3d11/thirdparty/dxvk/meson.build ]; then
   rm -rf virtio-d3d11/thirdparty/dxvk
-  git clone -q -b "$DROIDVM_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
+  git clone -q -b "$D3D11_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
+  # Pin the commit virtio-d3d11 records for its submodule when it differs from the branch tip.
+  DXVK_SHA=$(git -C virtio-d3d11 ls-tree HEAD thirdparty/dxvk | awk '{print $3}')
+  if [ -n "$DXVK_SHA" ] && [ "$(git -C virtio-d3d11/thirdparty/dxvk rev-parse HEAD)" != "$DXVK_SHA" ]; then
+    git -C virtio-d3d11/thirdparty/dxvk fetch -q origin "$DXVK_SHA" && git -C virtio-d3d11/thirdparty/dxvk checkout -q "$DXVK_SHA" \
+      || echo "WARN: dxvk $DXVK_SHA not fetchable, using $D3D11_BRANCH tip"
+  fi
   git -C virtio-d3d11/thirdparty/dxvk submodule update -q --init --recursive --depth 1
 fi
 
