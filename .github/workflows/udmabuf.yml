@@ -1,0 +1,36 @@
+name: udmabuf
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Droid-VM/gunyah_host_mod ref
+        default: wip/hackintosh
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch source
+        run: git clone --depth 1 -b "${{ inputs.ref }}" https://github.com/Droid-VM/gunyah_host_mod src
+      - name: Build udmabuf-gki-6.12
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/src/udmabuf:/src:ro" -v "$PWD/out:/out" \
+            ghcr.io/ylarod/ddk-min:android16-6.12 bash -lc '
+              set -e
+              K=/opt/ddk/kdir/$(ls /opt/ddk/kdir)
+              export PATH=$(ls -d /opt/ddk/clang/clang-*)/bin:$PATH
+              B=/tmp/build; mkdir -p "$B"
+              cp /src/udmabuf.c "$B/udmabuf-gki-6.12.c"
+              cp /src/*.h "$B/" 2>/dev/null || true
+              printf "obj-m += udmabuf-gki-6.12.o\n" > "$B/Makefile"
+              make -C "$K" -j"$(nproc)" M="$B" ARCH=arm64 LLVM=1 LLVM_IAS=1 modules
+              llvm-strip -d "$B/udmabuf-gki-6.12.ko"
+              cp "$B/udmabuf-gki-6.12.ko" /out/
+              modinfo "$B/udmabuf-gki-6.12.ko" | grep -E "vermagic|parm" || true
+            '
+          git -C src log -1 --format='%H %s' > out/REVISION.txt
+          sha256sum out/*.ko
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udmabuf-gki-6.12
+          path: out/
