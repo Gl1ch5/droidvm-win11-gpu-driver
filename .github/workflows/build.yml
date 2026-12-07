@@ -110,12 +110,14 @@ jobs:
           ARCH=${{ matrix.arch }} scripts/build.sh
           if [ -n "$KMD_ONLY" ]; then
             # User-mode DLLs are unchanged: take them from the latest release.
-            gh release download -R "$GITHUB_REPOSITORY" -p DroidVM-GPU-driver.zip -D prev
+            # All releases are prereleases, so there is no "latest": take the newest tag.
+            PREV=$(gh release list -R "$GITHUB_REPOSITORY" -L 1 --json tagName -q '.[0].tagName')
+            gh release download "$PREV" -R "$GITHUB_REPOSITORY" -p DroidVM-GPU-driver.zip -D prev
             unzip -q -o prev/DroidVM-GPU-driver.zip -d prev
             for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan; do
               cp "prev/driver/$f.dll" "out/${{ matrix.arch }}/$f.dll"
             done
-            echo "- user-mode DLLs: reused from $(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)" >> src/REVISIONS.md
+            echo "- user-mode DLLs: reused from $PREV" >> src/REVISIONS.md
           fi
           ccache -s || true
 
