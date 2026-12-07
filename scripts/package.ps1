@@ -59,7 +59,48 @@ if ($env:SIGN_PFX_BASE64) {
 }
 Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'Qualcomm-Adreno.cer') | Out-Null
 
+function Scrub-PeDebugDir($files) {
+    foreach ($fp in @($files)) {
+        if (-not (Test-Path -LiteralPath $fp)) { continue }
+        $b = [IO.File]::ReadAllBytes($fp)
+        if ($b.Length -le 0x100 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { continue }
+        $pe = [BitConverter]::ToInt32($b, 0x3C)
+        if ($pe -le 0 -or ($pe + 0xA8) -ge $b.Length -or $b[$pe] -ne 0x50 -or $b[$pe+1] -ne 0x45) { continue }
+        $opt = $pe + 24
+        $magic = [BitConverter]::ToUInt16($b, $opt)
+        $ddOff = if ($magic -eq 0x20B) { $opt + 112 } else { $opt + 96 }
+        $dbgEntry = $ddOff + (6 * 8)
+        $dbgRva = [BitConverter]::ToUInt32($b, $dbgEntry)
+        $dbgSz  = [BitConverter]::ToUInt32($b, $dbgEntry + 4)
+        if ($dbgRva -eq 0 -or $dbgSz -lt 28) { continue }
+        $numSec = [BitConverter]::ToUInt16($b, $pe + 6)
+        $optSz  = [BitConverter]::ToUInt16($b, $pe + 20)
+        $secOff = $opt + $optSz
+        $dbgRaw = 0
+        for ($i = 0; $i -lt $numSec; $i++) {
+            $s = $secOff + ($i * 40)
+            $va = [BitConverter]::ToUInt32($b, $s + 12)
+            $vs = [BitConverter]::ToUInt32($b, $s + 16)
+            $rp = [BitConverter]::ToUInt32($b, $s + 20)
+            if ($dbgRva -ge $va -and $dbgRva -lt ($va + $vs)) { $dbgRaw = $rp + ($dbgRva - $va); break }
+        }
+        if ($dbgRaw -gt 0 -and ($dbgRaw + $dbgSz) -le $b.Length) {
+            for ($e = 0; $e -lt $dbgSz; $e += 28) {
+                $szData = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 16)
+                $ptrRaw = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 24)
+                if ($ptrRaw -gt 0 -and ($ptrRaw + $szData) -le $b.Length) {
+                    [Array]::Clear($b, [int]$ptrRaw, [int]$szData)
+                }
+            }
+            [Array]::Clear($b, [int]$dbgRaw, [int]$dbgSz)
+        }
+        [Array]::Clear($b, [int]$dbgEntry, 8)
+        [IO.File]::WriteAllBytes($fp, $b)
+    }
+}
+
 function Sign($files) {
+    Scrub-PeDebugDir $files
     & $signtool.FullName sign /fd SHA256 /f $pfx /p $pw $files
     if ($LASTEXITCODE) { throw "signtool failed on $files" }
 }

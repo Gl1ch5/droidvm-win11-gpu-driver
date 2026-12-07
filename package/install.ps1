@@ -25,10 +25,12 @@ try {
         $needReboot = $true
     }
 
-    # Clear legacy Mesa debug spam env var if left over
-    foreach ($scope in 'Machine', 'User', 'Process') {
-        if ([Environment]::GetEnvironmentVariable('VDRM_WDDM_DEBUG', $scope)) {
-            [Environment]::SetEnvironmentVariable('VDRM_WDDM_DEBUG', $null, $scope)
+    # Clear any legacy Mesa/vDRM env vars (timeout 20000ms is now built into driver)
+    foreach ($varName in @('VDRM_WDDM_DEBUG', 'VDRM_WDDM_VIRTUAL_TIMEOUT_MS')) {
+        foreach ($scope in 'Machine', 'User', 'Process') {
+            if ([Environment]::GetEnvironmentVariable($varName, $scope)) {
+                [Environment]::SetEnvironmentVariable($varName, $null, $scope)
+            }
         }
     }
 
@@ -67,7 +69,6 @@ try {
 
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDelay /t REG_DWORD /d 10 /f | Out-Null
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /t REG_DWORD /d 20 /f | Out-Null
-    [Environment]::SetEnvironmentVariable('VDRM_WDDM_VIRTUAL_TIMEOUT_MS', '20000', 'Machine')
 
     $oldInfs = @()
     $enum = (pnputil /enum-drivers) -join "`n"
