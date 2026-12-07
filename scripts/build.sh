@@ -42,8 +42,8 @@ if [ "$ARCH" = arm64 ]; then
   # Build VirtIO-Media WDM driver (KMDF, /ENTRY:FxDriverEntry in media-wdm/build.rs)
   # BEFORE rewriting [target.aarch64-pc-windows-msvc] with gpu-wddm's /ENTRY:driver_entry.
   if [ -f "$K/media-wdm/Cargo.toml" ]; then
-    (cd "$K" && cargo build --package virtio-media-wdm --target aarch64-pc-windows-msvc)
-    cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
+    (cd "$K" && cargo build --release --package virtio-media-wdm --target aarch64-pc-windows-msvc)
+    cp "$K/target/aarch64-pc-windows-msvc/release/virtio_media_wdm.dll" "$OUT/virtio_media.sys"
     cp "$K/media-wdm/virtio_media.inf" "$OUT/virtio_media.inf"
   fi
   # Rewrite [target.aarch64-pc-windows-msvc] with gpu-wddm's kernel linker flags.
@@ -58,14 +58,14 @@ open(p, "w").write(s)
 PY
   mkdir -p "$OUT/include"
   cbindgen --config "$K/gpu-wddm/cbindgen.toml" "$K/gpu-wddm/src/uapi.rs" > "$OUT/include/virtio_wddm_uapi.h"
-  (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc)
-  cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs.sys"
-  cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.pdb" "$OUT/" 2>/dev/null || true
+  (cd "$K" && cargo build --release --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc)
+  cp "$K/target/aarch64-pc-windows-msvc/release/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs.sys"
+  cp "$K/target/aarch64-pc-windows-msvc/release/virtio_gpu_wddm_rs.pdb" "$OUT/" 2>/dev/null || true
   # Diagnostic variant: records bring-up checkpoints under
   # HKLM\SYSTEM\CurrentControlSet\Services\VirtioGpu\Parameters\Bringup
-  (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
+  (cd "$K" && cargo build --release --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
      --features bringup-diagnostics --target-dir target-diag)
-  cp "$K/target-diag/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
+  cp "$K/target-diag/aarch64-pc-windows-msvc/release/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h
@@ -103,7 +103,7 @@ endstep
 step "dx12um_virtio.dll"
 D12=$SRC/virtio-d3d12
 ddk_headers "$D12/include/winddk" >/dev/null
-make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG VKD3D_SRC="$VK" VKD3D_BUILD="$VKB" D3D11_DIR="$D11"
+make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO VKD3D_SRC="$VK" VKD3D_BUILD="$VKB" D3D11_DIR="$D11"
 cp "$D12/build-$TAG/dist/dx12um_virtio.dll" "$OUT/"
 endstep
 
@@ -112,12 +112,17 @@ step "vulkan_freedreno.dll + glum_virtio.dll (Mesa)"
 M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
+if [ "$ARCH" = arm64 ]; then
+  MESA_ARGS="['-I$WDDM_INC','-march=armv8.2-a+fp16+dotprod+rcpc']"
+else
+  MESA_ARGS="['-I$WDDM_INC']"
+fi
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers=freedreno,zink -Dplatforms=windows \
   -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
   -Dgallium-wgl-dll-name=glum_virtio \
   -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dbuild-tests=false -Dmicrosoft-clc=disabled \
-  -Dc_args="-I$WDDM_INC" -Dcpp_args="-I$WDDM_INC" \
+  "-Dc_args=$MESA_ARGS" "-Dcpp_args=$MESA_ARGS" \
   -Ddefault_library=static "-Dc_link_args=['-static','-lwinpthread']" "-Dcpp_link_args=['-static','-lwinpthread']"
 ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll src/gallium/targets/wgl/glum_virtio.dll
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"

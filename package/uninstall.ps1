@@ -23,5 +23,18 @@ if (Test-Path $flag) {
     bcdedit /set testsigning off | Write-Host
     Remove-Item $flag
 }
+
+foreach ($vkDll in @(
+    (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'),
+    (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64.dll'),
+    (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64ec.dll'),
+    (Join-Path $env:SystemRoot 'SysWOW64\vulkan-1.dll')
+)) {
+    if (Test-Path -LiteralPath $vkDll) {
+        Remove-Item -LiteralPath $vkDll -Force -ErrorAction SilentlyContinue
+        Write-Host "Removed $vkDll"
+    }
+}
+
 Write-Host 'Rollback finished. Reboot is required.'
 Stop-Transcript | Out-Null

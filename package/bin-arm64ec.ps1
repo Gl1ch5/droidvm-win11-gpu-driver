@@ -92,6 +92,7 @@ try {
         'dx11um_virtio',
         'dx12um_virtio',
         'vulkan_freedreno',
+        'droidvm_vulkan',
         'glum_virtio'
     )
 

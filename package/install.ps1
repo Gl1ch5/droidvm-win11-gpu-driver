@@ -91,5 +91,49 @@ try {
         pnputil /scan-devices | Write-Host
     }
 
+    # Install Khronos Vulkan Loader (vulkan-1.dll) system-wide:
+    # - System32\vulkan-1.dll (ARM64X pure forwarder -> droidvm_vulkan_arm64.dll / droidvm_vulkan_arm64ec.dll)
+    #   serves both native ARM64 and emulated x64 Vulkan apps (plus Zink OpenGL-on-Vulkan).
+    # - SysWOW64\vulkan-1.dll (x86) serves 32-bit x86 Vulkan apps.
+    function Install-SystemDll([string]$src, [string]$dst) {
+        if (-not (Test-Path -LiteralPath $src)) { return }
+        if (Test-Path -LiteralPath $dst) {
+            try {
+                Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+                Write-Host "Installed $dst"
+                return
+            } catch {
+                $bak = "$dst.old"
+                Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+                Move-Item -LiteralPath $dst -Destination $bak -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+        Write-Host "Installed $dst"
+    }
+
+    $drvDir = Join-Path $Dir 'driver'
+    $sys32  = Join-Path $env:SystemRoot 'System32'
+    $wow64  = Join-Path $env:SystemRoot 'SysWOW64'
+    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_arm64.dll')   (Join-Path $sys32 'droidvm_vulkan_arm64.dll')
+    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_arm64ec.dll') (Join-Path $sys32 'droidvm_vulkan_arm64ec.dll')
+    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan.dll')         (Join-Path $sys32 'vulkan-1.dll')
+    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_x86.dll')     (Join-Path $wow64 'vulkan-1.dll')
+
+    # Clean stale manual Khronos\Vulkan\Drivers entries pointing at superseded virtio_wddm_rs packages
+    # so WDDM VulkanDriverName / VulkanDriverNameWow stay the single clean source (no duplicate GPUs).
+    foreach ($vkKey in @(
+        'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers',
+        'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
+    )) {
+        if (Test-Path $vkKey) {
+            $props = (Get-Item $vkKey).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*freedreno_icd*' }
+            foreach ($p in $props) {
+                Remove-ItemProperty -Path $vkKey -Name $p -ErrorAction SilentlyContinue
+                Write-Host "Pruned stale Vulkan registry entry: $vkKey\$p"
+            }
+        }
+    }
+
     Write-Host 'Done. Reboot is required.'
 } finally { Stop-Transcript | Out-Null }
