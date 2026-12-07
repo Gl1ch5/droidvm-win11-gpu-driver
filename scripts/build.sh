@@ -63,6 +63,8 @@ PY
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h
+# KMD_ONLY=1: stop after the kernel driver (the workflow reuses released UMDs).
+if [ -n "${KMD_ONLY:-}" ]; then ls -la "$OUT"; exit 0; fi
 
 # ---------------------------------------------------------------- D3D11
 step "dx11um_virtio.dll (DXVK)"

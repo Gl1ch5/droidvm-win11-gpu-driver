@@ -10,6 +10,10 @@ on:
         description: 'Publish a GitHub release'
         type: boolean
         default: true
+      kmd_only:
+        description: 'Rebuild only the kernel driver; reuse user-mode DLLs from the latest release'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -94,11 +98,25 @@ jobs:
         run: scripts/setup-winsdk.sh winsdk
 
       - name: Fetch sources
+        env:
+          KMD_ONLY: ${{ inputs.kmd_only && '1' || '' }}
         run: scripts/fetch-sources.sh
 
       - name: Build
+        env:
+          KMD_ONLY: ${{ inputs.kmd_only && '1' || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           ARCH=${{ matrix.arch }} scripts/build.sh
+          if [ -n "$KMD_ONLY" ]; then
+            # User-mode DLLs are unchanged: take them from the latest release.
+            gh release download -R "$GITHUB_REPOSITORY" -p DroidVM-GPU-driver.zip -D prev
+            unzip -q -o prev/DroidVM-GPU-driver.zip -d prev
+            for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan; do
+              cp "prev/driver/$f.dll" "out/${{ matrix.arch }}/$f.dll"
+            done
+            echo "- user-mode DLLs: reused from $(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)" >> src/REVISIONS.md
+          fi
           ccache -s || true
 
       - uses: actions/upload-artifact@v4

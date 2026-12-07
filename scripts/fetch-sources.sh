@@ -16,6 +16,19 @@ clone() { # url dir [branch]
     git clone -q --depth 1 ${3:+-b "$3"} "$1" "$2"
   fi
 }
+if [ -n "${KMD_ONLY:-}" ]; then
+  # Kernel driver only: skip the user-mode sources entirely.
+  clone "https://github.com/Droid-VM/virtio-drivers-windows-rs" virtio-drivers-windows-rs "$DROIDVM_BRANCH"
+  for p in "$ROOT"/patches/virtio-drivers-windows-rs/*.patch; do
+    [ -f "$p" ] || continue
+    if git -C virtio-drivers-windows-rs apply --check "$p" 2>/dev/null; then git -C virtio-drivers-windows-rs apply "$p"
+    elif git -C virtio-drivers-windows-rs apply --reverse --check "$p" 2>/dev/null; then :
+    else echo "ERROR: patch $p does not apply"; exit 1; fi
+  done
+  echo "- virtio-drivers-windows-rs: $(git -C virtio-drivers-windows-rs remote get-url origin) @ $(git -C virtio-drivers-windows-rs rev-parse --short=12 HEAD)" > "$SRC/REVISIONS.md"
+  cat "$SRC/REVISIONS.md"
+  exit 0
+fi
 for r in virtio-drivers-windows-rs virtio-d3d11 virtio-d3d12 vkd3d-proton mesa; do
   clone "https://github.com/Droid-VM/$r" "$r" "$DROIDVM_BRANCH"
 done
