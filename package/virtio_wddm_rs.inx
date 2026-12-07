@@ -12,7 +12,7 @@ Class=Display
 ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
 DriverVer=%%BUILDDATE%%, %%VERSION%%
-CatalogFile=qcadreno_wddm.cat
+CatalogFile=qcdx8650.cat
 PnpLockdown=1
 
 [DestinationDirs]
@@ -23,7 +23,7 @@ VirtioGpu_Files.Usermode = 13 ; DriverStore
 1 = %DiskId1%,,,""
 
 [SourceDisksFiles]
-qcadreno_wddm.sys = 1,,
+qcdxkm8650.sys = 1,,
 qcdx11um.dll = 1,,
 qcdx12um.dll = 1,,
 qcvulkan_icd.dll = 1,,
@@ -40,7 +40,7 @@ qcvulkan_icd.aarch64.json = 1,,
 %VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_8650
 
 [VirtioGpu_Files.Driver]
-qcadreno_wddm.sys,,,2
+qcdxkm8650.sys,,,2
 
 [VirtioGpu_Files.Usermode]
 qcdx11um.dll,,,0
@@ -58,7 +58,7 @@ CopyFiles=VirtioGpu_Files.Driver, VirtioGpu_Files.Usermode
 AddReg=VirtioGpu_DeviceSettings
 
 [VirtioGpu_Inst.Services]
-AddService = QcAdrenoGpu,0x00000002,VirtioGpu_Service_Inst, VirtioGpu_EventLog_Inst
+AddService = qcdxkm,0x00000002,VirtioGpu_Service_Inst, VirtioGpu_EventLog_Inst
 
 [VirtioGpu_Inst.HW]
 AddReg = VirtioGpu_PCI_MSIX
@@ -67,7 +67,7 @@ AddReg = VirtioGpu_PCI_MSIX
 ServiceType = %SERVICE_KERNEL_DRIVER%
 StartType = %SERVICE_DEMAND_START%
 ErrorControl = %SERVICE_ERROR_IGNORE%
-ServiceBinary = %13%\qcadreno_wddm.sys
+ServiceBinary = %13%\qcdxkm8650.sys
 AddReg = VirtioGpu_Service_AddReg
 
 [VirtioGpu_Service_AddReg]

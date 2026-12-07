@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/bringup.rs b/gpu-wddm/src/bringup.rs
-index 89ca6f2..8b970fd 100644
+index 89ca6f2..7122a21 100644
 --- a/gpu-wddm/src/bringup.rs
 +++ b/gpu-wddm/src/bringup.rs
 @@ -157,7 +157,7 @@ pub fn read_parameter(name: &str) -> Option<u32> {
@@ -7,7 +7,7 @@ index 89ca6f2..8b970fd 100644
      use wdk::wdm::*;
      if unsafe { KeGetCurrentIrql() } != 0 { return None; }
 -    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\VirtioGpu\\Parameters".encode_utf16().collect();
-+    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\QcAdrenoGpu\\Parameters".encode_utf16().collect();
++    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\qcdxkm\\Parameters".encode_utf16().collect();
      let mut key_name = UNICODE_STRING {
          Length: (path.len() * 2) as u16,
          MaximumLength: (path.len() * 2) as u16,
@@ -16,12 +16,12 @@ index 89ca6f2..8b970fd 100644
      // to emit a diagnostic, and never log an error recursively from this path.
      if unsafe { KeGetCurrentIrql() } != 0 { return; }
 -    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\VirtioGpu\\Parameters\\Bringup".encode_utf16().collect();
-+    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\QcAdrenoGpu\\Parameters\\Bringup".encode_utf16().collect();
++    let mut path: alloc::vec::Vec<u16> = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\qcdxkm\\Parameters\\Bringup".encode_utf16().collect();
      let mut key_name = UNICODE_STRING {
          Length: (path.len() * 2) as u16,
          MaximumLength: (path.len() * 2) as u16,
 diff --git a/media-wdm/src/lib.rs b/media-wdm/src/lib.rs
-index 2f18aaa..52a487d 100644
+index 2f18aaa..60bde98 100644
 --- a/media-wdm/src/lib.rs
 +++ b/media-wdm/src/lib.rs
 @@ -67,8 +67,8 @@ use p1d::SessionConfig;
@@ -41,8 +41,8 @@ index 2f18aaa..52a487d 100644
  
 -const FRIENDLY_NAME: &[u8] = b"DroidVM Video Media";
 -const POOL_DEVICE_NAME: &[u8] = b"DroidVM Media Pool";
-+const FRIENDLY_NAME: &[u8] = b"Qualcomm Venus Video Media";
-+const POOL_DEVICE_NAME: &[u8] = b"Qualcomm Multimedia Memory Pool";
++const FRIENDLY_NAME: &[u8] = b"Qualcomm(R) Video Accelerator";
++const POOL_DEVICE_NAME: &[u8] = b"Qualcomm(R) Multimedia Subsystem";
  
  /// Internal driver version, kept in sync with the INF `DriverVer` (P2-1).
  /// 1.0.0.9 = P2-2f (session lifecycle: 16-byte CLOSE, close-before-reopen, MUNMAP).
@@ -56,7 +56,7 @@ index 2f18aaa..52a487d 100644
          // The interface GUID is the documented discovery mechanism; the
          // per-card symbolic link is created in PrepareHardware, once the
 diff --git a/media-wdm/virtio_media.inf b/media-wdm/virtio_media.inf
-index c96eecc..ab22aa8 100644
+index c96eecc..13dddb1 100644
 --- a/media-wdm/virtio_media.inf
 +++ b/media-wdm/virtio_media.inf
 @@ -132,7 +132,7 @@ Signature      = "$Windows NT$"
@@ -64,7 +64,7 @@ index c96eecc..ab22aa8 100644
  ClassGuid      = {4d36e96c-e325-11ce-bfc1-08002be10318}
  Provider       = %ManufacturerName%
 -CatalogFile    = virtio_media.cat
-+CatalogFile    = qcvenus_media.cat
++CatalogFile    = qcvenus8650.cat
  DriverVer      = 11/21/2026,1.0.0.49
  PnpLockdown    = 1
  
@@ -73,7 +73,7 @@ index c96eecc..ab22aa8 100644
  
  [SourceDisksFiles]
 -virtio_media.sys = 1,,
-+qcvenus_media.sys = 1,,
++qcvenus8650.sys = 1,,
  mft_h264_encoder_arm64.dll = 1,,
  mft_h264_encoder_x86.dll = 1,,
  mft_hevc_encoder_arm64.dll = 1,,
@@ -96,7 +96,7 @@ index c96eecc..ab22aa8 100644
  ; instance id (...\MEDIA_HOST) in PrepareHardware and only takes that pool's
  ; memory resource. The other pools are bound but left idle.
 -%VirtioMedia.PoolDesc% = VirtioMedia_Device, ACPI\DRVM0001
-+%VirtioMedia.PoolDesc% = VirtioMedia_Device, ACPI\QCOM8651
++%VirtioMedia.PoolDesc% = VirtioMedia_Device, ACPI\QCOM0C51
  
  [VirtioMedia_Device.NT]
  CopyFiles = VirtioMedia_Files.Drivers
@@ -155,7 +155,7 @@ index c96eecc..ab22aa8 100644
  
  [VirtioMedia_Files.Drivers]
 -virtio_media.sys,,,2
-+qcvenus_media.sys,,,2
++qcvenus8650.sys,,,2
  mft_h264_encoder_arm64.dll
  mft_h264_encoder_x86.dll
  mft_hevc_encoder_arm64.dll
@@ -163,7 +163,7 @@ index c96eecc..ab22aa8 100644
  
  [VirtioMedia_Device.NT.Services]
 -AddService = VirtioMedia,0x00000002,VirtioMedia_Service_Install
-+AddService = QcVenusMedia,0x00000002,VirtioMedia_Service_Install
++AddService = qcvenus,0x00000002,VirtioMedia_Service_Install
  
  [VirtioMedia_Service_Install]
  DisplayName    = %VirtioMedia.Service%
@@ -171,11 +171,11 @@ index c96eecc..ab22aa8 100644
  StartType      = 3               ; SERVICE_DEMAND_START
  ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
 -ServiceBinary  = %13%\virtio_media.sys
-+ServiceBinary  = %13%\qcvenus_media.sys
++ServiceBinary  = %13%\qcvenus8650.sys
  
  [VirtioMedia_Device.NT.Wdf]
 -KmdfService = VirtioMedia,VirtioMedia_wdfsect
-+KmdfService = QcVenusMedia,VirtioMedia_wdfsect
++KmdfService = qcvenus,VirtioMedia_wdfsect
  
  [VirtioMedia_wdfsect]
  KmdfLibraryVersion = 1.27
@@ -189,7 +189,7 @@ index c96eecc..ab22aa8 100644
 -VirtioMedia.PoolDesc   = "DroidVM Media Pool"
 -VirtioMedia.Service    = "DroidVM virtio-media driver"
 +ManufacturerName       = "Qualcomm Incorporated"
-+DiskName               = "Qualcomm Venus Video Media Installation Disk"
-+VirtioMedia.DeviceDesc = "Qualcomm Venus Video Media"
-+VirtioMedia.PoolDesc   = "Qualcomm Multimedia Memory Pool"
-+VirtioMedia.Service    = "Qualcomm Venus Video Media Driver"
++DiskName               = "Qualcomm Video Accelerator Installation Disk"
++VirtioMedia.DeviceDesc = "Qualcomm(R) Video Accelerator"
++VirtioMedia.PoolDesc   = "Qualcomm(R) Multimedia Subsystem"
++VirtioMedia.Service    = "Qualcomm(R) Video Accelerator Driver"

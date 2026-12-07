@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force $drv, $dist | Out-Null
 
 # ---- collect binaries (renamed to Qualcomm Adreno identity)
 $a64 = Join-Path $root 'bin\bin-arm64\out\arm64'
-Copy-Item "$a64\virtio_wddm_rs.sys"   (Join-Path $drv 'qcadreno_wddm.sys')
+Copy-Item "$a64\virtio_wddm_rs.sys"   (Join-Path $drv 'qcdxkm8650.sys')
 Copy-Item "$a64\dx11um_virtio.dll"    (Join-Path $drv 'qcdx11um.dll')
 Copy-Item "$a64\dx12um_virtio.dll"    (Join-Path $drv 'qcdx12um.dll')
 Copy-Item "$a64\vulkan_freedreno.dll" (Join-Path $drv 'qcvulkan_icd.dll')
@@ -30,7 +30,7 @@ foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object N
     $hook = Join-Path package "$($extra.Name).ps1"
     if (Test-Path $hook) { $inf = & $hook -Inf $inf -Bin $extra.FullName -Driver $drv }
 }
-[IO.File]::WriteAllText((Join-Path $drv 'qcadreno_wddm.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $drv 'qcdx8650.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
 
 # ---- tools: Inf2Cat from the WDK NuGet, signtool from the installed SDK
 $nuget = Join-Path $root 'wdk-nuget'
@@ -45,7 +45,7 @@ $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse 
 if (-not $inf2cat -or -not $signtool) { throw "Inf2Cat=$inf2cat signtool=$signtool" }
 
 # ---- certificate: repo secret if present, otherwise a fresh test cert
-$subject = 'CN=Qualcomm Platform Driver Signing'
+$subject = 'CN=Qualcomm Incorporated'
 $pfx = Join-Path $stage 'sign.pfx'
 $pw = if ($env:SIGN_PFX_PASSWORD) { $env:SIGN_PFX_PASSWORD } else { [guid]::NewGuid().ToString() }
 if ($env:SIGN_PFX_BASE64) {
@@ -57,7 +57,7 @@ if ($env:SIGN_PFX_BASE64) {
         -CertStoreLocation Cert:\CurrentUser\My
     Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
 }
-Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'QcAdreno-GPU-Test.cer') | Out-Null
+Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'Qualcomm-Adreno.cer') | Out-Null
 
 function Sign($files) {
     & $signtool.FullName sign /fd SHA256 /f $pfx /p $pw $files
@@ -67,7 +67,7 @@ Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
 
 & $inf2cat.FullName /driver:$drv /os:10_GE_ARM64 /uselocaltime
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
-Sign (Join-Path $drv 'qcadreno_wddm.cat')
+Sign (Join-Path $drv 'qcdx8650.cat')
 
 # ---- Qualcomm Venus Media (VPU decode + encode MFTs)
 $media = Join-Path $stage 'media'
@@ -75,8 +75,8 @@ $mediaSys = Join-Path $a64 'virtio_media.sys'
 $mediaInf = Join-Path $a64 'virtio_media.inf'
 if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
     New-Item -ItemType Directory -Force $media | Out-Null
-    Copy-Item $mediaSys (Join-Path $media 'qcvenus_media.sys')
-    Copy-Item $mediaInf (Join-Path $media 'qcvenus_media.inf')
+    Copy-Item $mediaSys (Join-Path $media 'qcvenus8650.sys')
+    Copy-Item $mediaInf (Join-Path $media 'qcvenus8650.inf')
     foreach ($f in @('mft_h264_encoder_arm64.dll', 'mft_hevc_encoder_arm64.dll')) {
         $p = Join-Path $a64 $f
         if (-not (Test-Path $p)) { throw "Missing ARM64 MFT: $p" }
@@ -90,8 +90,8 @@ if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
     }
     Sign (Get-ChildItem $media -Include *.sys, *.dll -Recurse).FullName
     & $inf2cat.FullName /driver:$media /os:10_GE_ARM64 /uselocaltime
-    if ($LASTEXITCODE) { throw 'Inf2Cat (qcvenus_media) failed' }
-    Sign (Join-Path $media 'qcvenus_media.cat')
+    if ($LASTEXITCODE) { throw 'Inf2Cat (qcvenus8650) failed' }
+    Sign (Join-Path $media 'qcvenus8650.cat')
 }
 
 # ---- installers
@@ -107,12 +107,12 @@ $diagSys = Join-Path $a64 'virtio_wddm_rs_diag.sys'
 if (Test-Path $diagSys) {
     $drvDiag = Join-Path $stage 'driver-diag'
     Copy-Item $drv $drvDiag -Recurse
-    Remove-Item (Join-Path $drvDiag 'qcadreno_wddm.cat')
-    Copy-Item $diagSys (Join-Path $drvDiag 'qcadreno_wddm.sys') -Force
-    Sign (Join-Path $drvDiag 'qcadreno_wddm.sys')
+    Remove-Item (Join-Path $drvDiag 'qcdx8650.cat')
+    Copy-Item $diagSys (Join-Path $drvDiag 'qcdxkm8650.sys') -Force
+    Sign (Join-Path $drvDiag 'qcdxkm8650.sys')
     & $inf2cat.FullName /driver:$drvDiag /os:10_GE_ARM64 /uselocaltime
     if ($LASTEXITCODE) { throw 'Inf2Cat (diag) failed' }
-    Sign (Join-Path $drvDiag 'qcadreno_wddm.cat')
+    Sign (Join-Path $drvDiag 'qcdx8650.cat')
     Push-Location $stage
     Rename-Item driver driver-normal; Rename-Item driver-diag driver
     & $iscc /Q "/DAppVersion=$version-diag" "/DOutName=DroidVM-GPU-Setup-diag" setup.iss
@@ -126,7 +126,7 @@ Sign (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-
 
 Copy-Item (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-Uninstall.exe') $dist
 Copy-Item tools\DroidVM-GPU-Logs.cmd $dist
-$zipPaths = @($drv, (Join-Path $stage 'QcAdreno-GPU-Test.cer'), 'package\install.ps1', 'package\uninstall.ps1')
+$zipPaths = @($drv, (Join-Path $stage 'Qualcomm-Adreno.cer'), 'package\install.ps1', 'package\uninstall.ps1')
 if (Test-Path $media) { $zipPaths += $media }
 Compress-Archive -Path $zipPaths -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
 Get-ChildItem $dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } |

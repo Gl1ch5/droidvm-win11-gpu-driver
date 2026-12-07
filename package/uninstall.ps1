@@ -5,6 +5,7 @@ New-Item -ItemType Directory -Force $state | Out-Null
 Start-Transcript -Path (Join-Path $state 'uninstall.log') -Append | Out-Null
 
 $drivers = Get-WindowsDriver -Online | Where-Object {
+    $_.OriginalFileName -like '*\qcdx8650.inf' -or $_.OriginalFileName -like '*\qcvenus8650.inf' -or
     $_.OriginalFileName -like '*\qcadreno_wddm.inf' -or $_.OriginalFileName -like '*\qcvenus_media.inf' -or
     $_.OriginalFileName -like '*\virtio_wddm_rs.inf' -or $_.OriginalFileName -like '*\virtio_media.inf'
 }

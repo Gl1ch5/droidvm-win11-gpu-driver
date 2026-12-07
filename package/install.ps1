@@ -7,7 +7,7 @@ Start-Transcript -Path $log -Append | Out-Null
 try {
     try { Checkpoint-Computer -Description 'Before Qualcomm Adreno GPU driver' -RestorePointType DEVICE_DRIVER_INSTALL } catch { Write-Host "Restore point skipped: $_" }
 
-    $cer = Join-Path $Dir 'QcAdreno-GPU-Test.cer'
+    $cer = Join-Path $Dir 'Qualcomm-Adreno.cer'
     foreach ($store in 'Root', 'TrustedPublisher') {
         Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
         Write-Host "Certificate imported into LocalMachine\$store"
@@ -33,18 +33,18 @@ try {
     }
 
     # Install Qualcomm Venus Media driver FIRST
-    $mediaInf = Join-Path $Dir 'media\qcvenus_media.inf'
+    $mediaInf = Join-Path $Dir 'media\qcvenus8650.inf'
     if (Test-Path $mediaInf) {
         $oldMedia = @()
         $enumM = (pnputil /enum-drivers) -join "`n"
         foreach ($block in ($enumM -split "(?m)^\s*$")) {
-            if ($block -match 'Original Name:\s+qcvenus_media\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+            if ($block -match 'Original Name:\s+qcvenus8650\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
                 $oldMedia += $Matches[1]
             }
         }
-        Write-Host "Installing Qualcomm Venus Media driver ($mediaInf)..."
+        Write-Host "Installing Qualcomm Video Accelerator driver ($mediaInf)..."
         pnputil /add-driver "$mediaInf" /install | Write-Host
-        if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (qcvenus_media) failed with code $LASTEXITCODE" }
+        if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (qcvenus8650) failed with code $LASTEXITCODE" }
         foreach ($oldM in $oldMedia) {
             Write-Host "Removing superseded media driver package $oldM ..."
             pnputil /delete-driver $oldM | Write-Host
@@ -72,12 +72,12 @@ try {
     $oldInfs = @()
     $enum = (pnputil /enum-drivers) -join "`n"
     foreach ($block in ($enum -split "(?m)^\s*$")) {
-        if ($block -match 'Original Name:\s+qcadreno_wddm\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+        if ($block -match 'Original Name:\s+qcdx8650\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
             $oldInfs += $Matches[1]
         }
     }
 
-    $inf = Join-Path $Dir 'driver\qcadreno_wddm.inf'
+    $inf = Join-Path $Dir 'driver\qcdx8650.inf'
     pnputil /add-driver "$inf" /install | Write-Host
     $gpuRc = $LASTEXITCODE
     if ($gpuRc -notin 0, 3010, 259) { throw "pnputil failed with code $gpuRc" }
@@ -118,7 +118,7 @@ try {
     )) {
         if (Test-Path $vkKey) {
             $props = (Get-Item $vkKey).Property | Where-Object {
-                $_ -like '*virtio_wddm_rs*' -or $_ -like '*freedreno_icd*' -or $_ -like '*qcadreno_wddm*' -or $_ -like '*qcvulkan_icd*'
+                $_ -like '*virtio_wddm_rs*' -or $_ -like '*freedreno_icd*' -or $_ -like '*qcadreno_wddm*' -or $_ -like '*qcdx8650*' -or $_ -like '*qcvulkan_icd*'
             }
             foreach ($p in $props) {
                 Remove-ItemProperty -Path $vkKey -Name $p -ErrorAction SilentlyContinue
