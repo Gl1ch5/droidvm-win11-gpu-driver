@@ -104,8 +104,8 @@ HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 4
 
 [Strings]
-diskId1 = "Qualcomm Adreno 750 GPU Driver Installation Disk"
-VirtioGpu.DeviceDesc = "Qualcomm(R) Adreno(TM) 750 GPU"
+diskId1 = "Qualcomm Adreno GPU Driver Installation Disk"
+VirtioGpu.DeviceDesc = "Qualcomm(R) Adreno(TM) GPU"
 ManufacturerName = "Qualcomm Incorporated"
 
 SERVICE_DEMAND_START = 0x3

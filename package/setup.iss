@@ -7,10 +7,10 @@
 #endif
 [Setup]
 AppId={{6B0D1E52-4C1B-4E0A-9C3D-D401D0D0A829}
-AppName=Qualcomm Adreno 750 GPU Driver
+AppName=Qualcomm Adreno GPU Driver
 AppVersion={#AppVersion}
 AppPublisher=Qualcomm Incorporated
-DefaultDirName={commonpf}\Adreno750-GPU
+DefaultDirName={commonpf}\Qualcomm-Adreno-GPU
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=arm64
@@ -23,7 +23,7 @@ SolidCompression=yes
 AlwaysRestart=no
 LicenseFile=LICENSE.txt
 InfoBeforeFile=README-install.txt
-UninstallDisplayName=Qualcomm Adreno 750 GPU Driver
+UninstallDisplayName=Qualcomm Adreno GPU Driver
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"

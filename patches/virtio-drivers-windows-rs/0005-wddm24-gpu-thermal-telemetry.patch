@@ -24,12 +24,120 @@ index e6bc177..0d938b4 100644
          mm_map_locked_pages_specify_cache,
          mm_unmap_locked_pages,
      },
-@@ -908,6 +914,238 @@ struct AdapterState {
+@@ -908,6 +914,346 @@ struct AdapterState {
  }
  
  const VIRTIO_GPU_ADAPTER_TAG: u64 = u64::from_ne_bytes(*b"VGPUADAP");
 +const DROIDVM_THERMAL_MAGIC: u32 = 0x54454D50; // "TEMP"
 +const ESCAPE_THERMAL_TAG: u64 = u64::from_ne_bytes(*b"VESCTHRM");
++const VIRTGPU_DRM_CONTEXT_MSM: u32 = 1;
++const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
++const DEVPKEY_DEVICE_FRIENDLY_NAME: wdk::wdm::DEVPROPKEY = wdk::wdm::DEVPROPKEY {
++    fmtid: wdk::wdm::DEVPROPGUID {
++        Data1: 0xa45c_254e,
++        Data2: 0xdf1c,
++        Data3: 0x4efd,
++        Data4: [0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0],
++    },
++    pid: 14,
++};
++
++static DETECTED_CHIP_ID: AtomicU64 = AtomicU64::new(0);
++static DETECTED_GPU_ID: AtomicU32 = AtomicU32::new(0);
++
++fn detect_adreno_model(chip_id: u64, gpu_id: u32) -> Option<&'static str> {
++    let lo = (chip_id & 0xFFFF_FFFF) as u32;
++    match lo {
++        0x4305_1400..=0x4305_14FF => Some("750"),
++        0x4305_0A01 | 0x4305_0B00 => Some("740"),
++        0x4305_0C01 => Some("X1-85"),
++        0x4305_0A00 => Some("A32"),
++        0x4303_0B00..=0x4303_0BFF => Some("735"),
++        0x4303_0C00 => Some("X1-45"),
++        0x4302_0100 => Some("722"),
++        0x0703_0001 => Some("730"),
++        0x0703_0002 => Some("725"),
++        0x0700_2000 => Some("702"),
++        0x0700_0400 => Some("704"),
++        0x4401_0000..=0x4401_00FF => Some("810"),
++        0x4403_0000..=0x4403_00FF => Some("825"),
++        0x4403_0A00..=0x4403_0AFF => Some("829"),
++        0x4405_0000..=0x4405_00FF => Some("830"),
++        0x4405_0A00..=0x4405_0AFF => Some("840"),
++        0x4407_0031 => Some("X2-85"),
++        0x4407_0041 => Some("X2-90"),
++        _ => match gpu_id {
++            750 => Some("750"),
++            740 => Some("740"),
++            735 => Some("735"),
++            730 => Some("730"),
++            725 => Some("725"),
++            702 => Some("702"),
++            840 => Some("840"),
++            830 => Some("830"),
++            829 => Some("829"),
++            825 => Some("825"),
++            810 => Some("810"),
++            _ => None,
++        },
++    }
++}
++
++fn set_gpu_friendly_name(pdo: *mut wdk::wdm::DEVICE_OBJECT, model: &str) {
++    if pdo.is_null() || ke_get_current_irql() != 0 {
++        return;
++    }
++    let full = alloc::format!("Qualcomm(R) Adreno(TM) {} GPU", model);
++    let mut buf = [0u16; 64];
++    let mut n = 0usize;
++    for ch in full.encode_utf16() {
++        if n + 1 >= buf.len() {
++            break;
++        }
++        buf[n] = ch;
++        n += 1;
++    }
++    buf[n] = 0;
++    let bytes = ((n + 1) * 2) as u32;
++    let _ = unsafe {
++        wdk::wdm::IoSetDevicePropertyData(
++            pdo,
++            &DEVPKEY_DEVICE_FRIENDLY_NAME,
++            0,
++            0,
++            DEVPROP_TYPE_STRING,
++            bytes,
++            buf.as_mut_ptr() as *mut core::ffi::c_void,
++        )
++    };
++}
++
++fn probe_adreno_identity(chan: &GpuChannel, drm_size: u32, pdo: *mut wdk::wdm::DEVICE_OBJECT) {
++    if ke_get_current_irql() != 0 || drm_size < 72 {
++        return;
++    }
++    let req = CapsetInfo {
++        version: 0,
++        size: drm_size,
++    };
++    if let Ok(buf) = chan.get_capset(CapsetId::Drm, &req) {
++        if buf.len() >= 72 {
++            let ctx_type = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
++            if ctx_type == VIRTGPU_DRM_CONTEXT_MSM {
++                let gpu_id = u32::from_le_bytes([buf[48], buf[49], buf[50], buf[51]]);
++                let chip_id = u64::from_le_bytes([
++                    buf[64], buf[65], buf[66], buf[67],
++                    buf[68], buf[69], buf[70], buf[71],
++                ]);
++                DETECTED_GPU_ID.store(gpu_id, Ordering::Relaxed);
++                DETECTED_CHIP_ID.store(chip_id, Ordering::Release);
++                if let Some(model) = detect_adreno_model(chip_id, gpu_id) {
++                    set_gpu_friendly_name(pdo, model);
++                }
++            }
++        }
++    }
++}
 +
 +#[repr(C)]
 +#[derive(Clone, Copy, Default)]
@@ -263,7 +371,7 @@ index e6bc177..0d938b4 100644
  
  #[repr(C)]
  #[derive(Tagged)]
-@@ -918,6 +1156,7 @@ pub struct Adapter {
+@@ -918,6 +1264,7 @@ pub struct Adapter {
      device: NonNull<UnsafeCell<DEVICE_OBJECT>>,
      state: InitOption<AdapterState>,
      flip_timer: Option<FlipTimer>,
@@ -271,7 +379,7 @@ index e6bc177..0d938b4 100644
      /// Callback data needed to rebuild the transport after a TDR reset.
      start_info: Option<DXGK_START_INFO>,
      start_interface: Option<DXGKRNL_INTERFACE>,
-@@ -1049,6 +1288,7 @@ impl Adapter {
+@@ -1049,6 +1396,7 @@ impl Adapter {
              device: device,
              state <- InitOption::none(),
              flip_timer: None,
@@ -279,11 +387,14 @@ index e6bc177..0d938b4 100644
              start_info: None,
              start_interface: None,
          }? NtStatus)
-@@ -1352,6 +1592,11 @@ impl Adapter {
+@@ -1352,6 +1700,14 @@ impl Adapter {
  
          self.flip_timer = Some(flip_timer);
  
 +        let drm_size = state.capset_info[CapsetId::Drm as usize].0.size;
++        if drm_size >= 72 {
++            probe_adreno_identity(&state.queue_handler.chan, drm_size, self.device.as_ptr().cast());
++        }
 +        if drm_size >= size_of::<HostThermalCaps>() as u32 {
 +            self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
 +        }
@@ -291,7 +402,7 @@ index e6bc177..0d938b4 100644
          if is_vga {
              state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
          }
-@@ -1367,6 +1612,19 @@ impl Adapter {
+@@ -1367,6 +1723,19 @@ impl Adapter {
  
      pub fn query_info(&self, query_info: &DXGKARG_QUERYADAPTERINFO) -> Result<(), NtStatus> {
          trace!("{}: {:?}", function!(), query_info.Type);
@@ -311,7 +422,7 @@ index e6bc177..0d938b4 100644
          let state = check_state!(self)?;
  
          match query_info.Type {
-@@ -1385,13 +1643,19 @@ impl Adapter {
+@@ -1385,13 +1754,19 @@ impl Adapter {
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_DRIVERCAPS => {
@@ -335,7 +446,7 @@ index e6bc177..0d938b4 100644
                  //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2_3;
                  //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv1_3;
                  driver_caps.HighestAcceptableAddress.QuadPart = -1i64;
-@@ -1444,6 +1708,15 @@ impl Adapter {
+@@ -1444,6 +1819,15 @@ impl Adapter {
                  driver_caps.PointerCaps.set_Color(true);
                  driver_caps.PointerCaps.set_MaskedColor(true);
  
@@ -351,7 +462,7 @@ index e6bc177..0d938b4 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_QUERYSEGMENT3 => {
-@@ -1565,13 +1838,105 @@ impl Adapter {
+@@ -1565,13 +1949,114 @@ impl Adapter {
                  Ok(())
              },
  
@@ -439,15 +550,24 @@ index e6bc177..0d938b4 100644
 +                Ok(())
 +            },
 +
-+            // DXGKQAITYPE_GPUVERSION (WDDM 2.4) - alignment-safe
++            // DXGKQAITYPE_GPUVERSION (WDDM 2.4) - alignment-safe, dynamically detected from DRM capset
 +            DXGK_QUERYADAPTERINFOTYPE(27) => {
 +                if query_info.OutputDataSize >= size_of::<DxgkGpuVersion>() as u32 && !query_info.pOutputData.is_null() {
 +                    let mut out = DxgkGpuVersion {
 +                        bios_version: [0u16; 32],
 +                        gpu_architecture: [0u16; 32],
 +                    };
-+                    write_utf16_fixed(&mut out.bios_version, "QC-ADRENO750-1.32");
-+                    write_utf16_fixed(&mut out.gpu_architecture, "Adreno 750");
++                    let chip_id = DETECTED_CHIP_ID.load(Ordering::Acquire);
++                    let gpu_id = DETECTED_GPU_ID.load(Ordering::Relaxed);
++                    if let Some(model) = detect_adreno_model(chip_id, gpu_id) {
++                        let bios = alloc::format!("QC-ADRENO{}-1.32", model);
++                        let arch = alloc::format!("Adreno {}", model);
++                        write_utf16_fixed(&mut out.bios_version, &bios);
++                        write_utf16_fixed(&mut out.gpu_architecture, &arch);
++                    } else {
++                        write_utf16_fixed(&mut out.bios_version, "QC-ADRENO-1.32");
++                        write_utf16_fixed(&mut out.gpu_architecture, "Adreno");
++                    }
 +                    unsafe {
 +                        core::ptr::copy_nonoverlapping(
 +                            (&out as *const DxgkGpuVersion) as *const u8,
@@ -459,7 +579,7 @@ index e6bc177..0d938b4 100644
                  Ok(())
              },
              DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_GPUMMUCAPS => {
-@@ -1620,6 +1985,12 @@ impl Adapter {
+@@ -1620,6 +2105,12 @@ impl Adapter {
          let escape_tag = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, u64)?;
  
          match *escape_tag {
@@ -472,7 +592,7 @@ index e6bc177..0d938b4 100644
              ESCAPE_GUEST_ALLOC_CAPS_TAG => {
                  let caps = check_buffer_size!(escape.pPrivateDriverData, escape.PrivateDriverDataSize, GuestAllocCaps)?;
                  caps.supported = state.negotiated_features.contains(Features::CREATE_GUEST_HANDLE) as u32;
-@@ -1975,6 +2346,9 @@ impl Adapter {
+@@ -1975,6 +2466,9 @@ impl Adapter {
      pub fn stop(&mut self) -> Result<(), NtStatus> {
          trace!("{}", function!());
  
@@ -482,7 +602,7 @@ index e6bc177..0d938b4 100644
          let result = if let Some(flip_timer) = self.flip_timer.take() {
              flip_timer.stop()
          } else {
-@@ -3278,6 +3652,42 @@ impl Adapter {
+@@ -3278,6 +3772,42 @@ impl Adapter {
          Ok(())
      }
  
@@ -525,7 +645,7 @@ index e6bc177..0d938b4 100644
      pub fn enum_cofunc_modality(&self, enum_cofunc_modality: &DXGKARG_ENUMVIDPNCOFUNCMODALITY) -> Result<(), NtStatus> {
          trace!("{}", function!());
          let state = check_state!(self)?;
-@@ -3365,11 +3775,11 @@ impl Adapter {
+@@ -3365,11 +3895,11 @@ impl Adapter {
                              D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
                          };
  

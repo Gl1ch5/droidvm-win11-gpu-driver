@@ -1,4 +1,4 @@
-# Qualcomm Adreno 750 GPU & Venus Media Driver Installer (run elevated).
+# Qualcomm Adreno GPU & Venus Media Driver Installer (run elevated).
 param([string]$Dir = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:ProgramData 'Qualcomm-Adreno\install.log'
