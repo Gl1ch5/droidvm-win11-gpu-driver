@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force $drv, $dist | Out-Null
 # ---- collect binaries
 $a64 = Join-Path $root 'bin\bin-arm64\out\arm64'
 Copy-Item "$a64\virtio_wddm_rs.sys", "$a64\dx11um_virtio.dll", "$a64\dx12um_virtio.dll", `
-          "$a64\vulkan_freedreno.dll", "$a64\droidvm_vulkan.dll" $drv
+          "$a64\vulkan_freedreno.dll", "$a64\droidvm_vulkan.dll", "$a64\glum_virtio.dll" $drv
 Copy-Item package\freedreno_icd.aarch64.json $drv
 
 # ---- INF

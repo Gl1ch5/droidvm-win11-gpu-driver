@@ -12,7 +12,8 @@ $dlls = @(
     'dx11um_virtio_x86.dll',
     'dx12um_virtio_x86.dll',
     'vulkan_freedreno_x86.dll',
-    'droidvm_vulkan_x86.dll'
+    'droidvm_vulkan_x86.dll',
+    'glum_virtio_x86.dll'
 )
 foreach ($d in $dlls) {
     $src = Join-Path $x86Out $d
@@ -37,6 +38,9 @@ $srcDiskLines = ($allFiles | ForEach-Object { "$_ = 1,," }) -join "`n"
 $copyLines    = ($allFiles | ForEach-Object { "$_,,,0" }) -join "`n"
 $regLines     = @(
     'HKR,, UserModeDriverNameWow,       %REG_MULTI_SZ%, <>,%13%\dx11um_virtio_x86.dll,%13%\dx11um_virtio_x86.dll,%13%\dx12um_virtio_x86.dll',
+    'HKR,, OpenGLDriverNameWow,         %REG_MULTI_SZ%, %13%\glum_virtio_x86.dll',
+    'HKR,, OpenGLFlagsWow,              %REG_DWORD%,    0x00000003',
+    'HKR,, OpenGLVersionWow,            %REG_DWORD%,    0x00001000',
     'HKR,, VulkanDriverNameWow,         %REG_SZ%,       %13%\freedreno_icd.x86.json'
 ) -join "`n"
 

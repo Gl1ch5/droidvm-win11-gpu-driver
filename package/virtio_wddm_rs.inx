@@ -28,6 +28,7 @@ dx11um_virtio.dll = 1,,
 dx12um_virtio.dll = 1,,
 vulkan_freedreno.dll = 1,,
 droidvm_vulkan.dll = 1,,
+glum_virtio.dll = 1,,
 freedreno_icd.aarch64.json = 1,,
 ;@EXTRA_SOURCEDISKSFILES@
 
@@ -46,6 +47,7 @@ dx11um_virtio.dll,,,0
 dx12um_virtio.dll,,,0
 vulkan_freedreno.dll,,,0
 droidvm_vulkan.dll,,,0
+glum_virtio.dll,,,0
 freedreno_icd.aarch64.json,,,0
 ;@EXTRA_USERMODE_FILES@
 
@@ -87,6 +89,9 @@ HKR,,TypesSupported,%REG_DWORD%,7
 [VirtioGpu_DeviceSettings]
 ; Slots: D3D9 (empty -> Windows uses D3D9On12), D3D10, D3D11, D3D12
 HKR,, UserModeDriverName,          %REG_MULTI_SZ%, <>,%13%\dx11um_virtio.dll,%13%\dx11um_virtio.dll,%13%\dx12um_virtio.dll
+HKR,, OpenGLDriverName,            %REG_MULTI_SZ%, %13%\glum_virtio.dll
+HKR,, OpenGLFlags,                 %REG_DWORD%,    0x00000003
+HKR,, OpenGLVersion,               %REG_DWORD%,    0x00001000
 HKR,, VulkanDriverName,            %REG_SZ%,       %13%\freedreno_icd.aarch64.json
 HKR,, D3D12Enable,                 %REG_DWORD%,    1
 HKR,, D3D12FeatureLevelOverride,   %REG_DWORD%,    0

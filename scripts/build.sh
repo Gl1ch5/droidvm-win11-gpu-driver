@@ -77,10 +77,10 @@ ddk_headers "$D11/include/winddk" >/dev/null
 # UMDs use their own uapi header (include/virtio_wddm_uapi.h). The KMD parses
 # the newer ReuseBlob/Primary allocation extensions by private-data size
 # (+12/+32 bytes, adapter.rs), so the two headers are intentionally not synced.
-LTO=-flto; [ "$ARCH" = x86 ] && LTO=
+LTO=-flto; [ "$ARCH" = x86 ] || [ "$ARCH" = arm64ec ] && LTO=
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
-if [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
+if [ "$ARCH" != arm64ec ] && [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
   MFT_CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC"
   MFT_SRCS="$D11/mft/droidvm_mft_log.c $D11/mft/droidvm_mft_encoder.c $D11/mft/droidvm_mft_class.c $D11/mft/droidvm_mft_reg.c $D11/vmedia_client.c"
   MFT_LIBS="-lmfplat -lmfuuid -lole32 -luuid -ladvapi32"
@@ -107,20 +107,22 @@ make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG VKD3D_SRC="$VK" VKD
 cp "$D12/build-$TAG/dist/dx12um_virtio.dll" "$OUT/"
 endstep
 
-# ---------------------------------------------------------------- Mesa (Turnip)
-step "vulkan_freedreno.dll (Turnip)"
+# ---------------------------------------------------------------- Mesa (Turnip Vulkan + Freedreno/Zink OpenGL 4.6 WGL)
+step "vulkan_freedreno.dll + glum_virtio.dll (Mesa)"
 M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
-  -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers= -Dplatforms=windows \
-  -Dllvm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
+  -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers=freedreno,zink -Dplatforms=windows \
+  -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
+  -Dgallium-wgl-dll-name=glum_virtio \
   -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dbuild-tests=false -Dmicrosoft-clc=disabled \
   -Dc_args="-I$WDDM_INC" -Dcpp_args="-I$WDDM_INC" \
   -Ddefault_library=static "-Dc_link_args=['-static','-lwinpthread']" "-Dcpp_link_args=['-static','-lwinpthread']"
-ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll
+ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll src/gallium/targets/wgl/glum_virtio.dll
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"
-$PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll"
+cp "$MB/src/gallium/targets/wgl/glum_virtio.dll" "$OUT/glum_virtio.dll"
+$PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll" "$OUT/glum_virtio.dll"
 endstep
 
 # ---------------------------------------------------------------- Vulkan loader
@@ -139,10 +141,13 @@ cmake --build "$LB" -j "$JOBS"
 cp "$LB/loader/vulkan-1.dll" "$OUT/droidvm_vulkan.dll"
 endstep
 
-# ---------------------------------------------------------------- naming
+# ---------------------------------------------------------------- naming & ARM64X empty obj
+if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
+  printf '\n' | $PREFIX-clang -x c -c - -o "$OUT/empty_$TAG.obj"
+fi
 if [ "$ARCH" != arm64 ]; then
   # The UMD looks for <name>_x86.dll / <name>_arm64ec.dll next to the native ones.
-  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan; do
+  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan glum_virtio; do
     mv "$OUT/$f.dll" "$OUT/${f}_$TAG.dll"
   done
 fi
@@ -150,7 +155,7 @@ rm -rf "$OUT/wddm-inc"
 # Every shipped DLL may only import Windows system DLLs: the driver store has no
 # room for mingw runtimes (a missing libz-1.dll silently broke Turnip in build-5).
 for f in "$OUT"/*.dll; do
-  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|mfplat|evr|avrt)\.dll$' || true)
+  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|mfplat|evr|avrt|opengl32)\.dll$' || true)
   [ -z "$bad" ] || { echo "ERROR: $f imports non-system DLLs: $bad"; exit 1; }
 done
 ls -la "$OUT"
