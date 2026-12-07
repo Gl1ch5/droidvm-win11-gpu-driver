@@ -40,13 +40,19 @@ if [ "$ARCH" = arm64 ]; then
   K=$SRC/virtio-drivers-windows-rs
   cp "$WINSDK/ewdk.env" "$K/ewdk.env"
   # Upstream config only has the x86_64 target: add the same for aarch64.
-  if ! grep -q 'aarch64-pc-windows-msvc' "$K/.cargo/config.toml"; then
+  # wip/winvpu already has a minimal aarch64 section (toolchain only): replace it too,
+  # so every kernel crate gets the kernel link flags. /ENTRY is left to each crate's
+  # build.rs (gpu-wddm: driver_entry, media-wdm KMDF: FxDriverEntry).
+  if ! grep -q 'aarch64 kernel flags (build.sh)' "$K/.cargo/config.toml"; then
     python3 - "$K/.cargo/config.toml" <<'PY'
 import re, sys
 p = sys.argv[1]; s = open(p).read()
 m = re.search(r'\[target\.x86_64-pc-windows-msvc\].*?\n\]\n', s, re.S)
+arm = "# aarch64 kernel flags (build.sh)\n" + m.group(0).replace("x86_64", "aarch64")
+arm = re.sub(r'\n\s*"-C", "link-arg=/ENTRY:[^"]*",', '', arm)
 s = s.replace('target = "x86_64-pc-windows-msvc"', 'target = "aarch64-pc-windows-msvc"')
-s = s.replace(m.group(0), m.group(0) + "\n" + m.group(0).replace("x86_64", "aarch64"))
+old = re.search(r'\[target\.aarch64-pc-windows-msvc\].*?\n\]\n', s, re.S)
+s = s.replace(old.group(0), arm) if old else s.replace(m.group(0), m.group(0) + "\n" + arm)
 open(p, "w").write(s)
 PY
   fi
