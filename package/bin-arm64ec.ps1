@@ -29,11 +29,13 @@ if (-not $vsRoot) { throw "Visual Studio VC tools not found" }
 $msvcVer = Get-ChildItem "$vsRoot\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
 $binArm64 = Join-Path $msvcVer.FullName 'bin\Hostx64\arm64'
 $binX64   = Join-Path $msvcVer.FullName 'bin\Hostx64\x64'
+$libArm64  = Join-Path $binArm64 'lib.exe'
+$libX64    = Join-Path $binX64   'lib.exe'
 $linkArm64 = Join-Path $binArm64 'link.exe'
-$linkX64   = Join-Path $binX64   'link.exe'
 $dumpbin   = Join-Path $binX64   'dumpbin.exe'
+if (-not (Test-Path -LiteralPath $libArm64))  { throw "MSVC Hostx64\arm64\lib.exe not found at $libArm64" }
+if (-not (Test-Path -LiteralPath $libX64))    { throw "MSVC Hostx64\x64\lib.exe not found at $libX64" }
 if (-not (Test-Path -LiteralPath $linkArm64)) { throw "MSVC Hostx64\arm64\link.exe not found at $linkArm64" }
-if (-not (Test-Path -LiteralPath $linkX64))   { throw "MSVC Hostx64\x64\link.exe not found at $linkX64" }
 
 $savedPath = $env:PATH
 $env:PATH = "$binArm64;$binX64;$env:PATH"
@@ -121,10 +123,10 @@ try {
         @("EXPORTS") + ($expEc | ForEach-Object { "    $_ = ${base}_arm64ec.$_" }) |
             Set-Content -Path $fEcDef -Encoding ASCII
 
-        & $linkArm64 /NOLOGO /LIB /MACHINE:ARM64 "/DEF:$tA64Def" "/OUT:$libA64" 2>&1 | Out-Host
-        if ($LASTEXITCODE) { throw "link /LIB ARM64 failed for $base" }
-        & $linkX64 /NOLOGO /LIB /MACHINE:X64 "/DEF:$tEcDef" "/OUT:$libEc" 2>&1 | Out-Host
-        if ($LASTEXITCODE) { throw "link /LIB X64 failed for $base" }
+        & $libArm64 /NOLOGO /MACHINE:ARM64 "/DEF:$tA64Def" "/OUT:$libA64" 2>&1 | Out-Host
+        if ($LASTEXITCODE) { throw "lib.exe ARM64 failed for $base" }
+        & $libX64 /NOLOGO /MACHINE:X64 "/DEF:$tEcDef" "/OUT:$libEc" 2>&1 | Out-Host
+        if ($LASTEXITCODE) { throw "lib.exe X64 failed for $base" }
 
         & $linkArm64 /NOLOGO /DLL /NOENTRY /MACHINE:ARM64X `
             "/DEFARM64NATIVE:$fA64Def" "/DEF:$fEcDef" `
