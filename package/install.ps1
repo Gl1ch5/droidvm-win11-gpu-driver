@@ -9,8 +9,17 @@ try {
 
     $cer = Join-Path $Dir 'Qualcomm-Adreno.cer'
     foreach ($store in 'Root', 'TrustedPublisher') {
-        Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
-        Write-Host "Certificate imported into LocalMachine\$store"
+        $cuOut = & certutil.exe -addstore -f $store $cer 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Certificate imported into LocalMachine\$store (certutil)"
+        } else {
+            try {
+                Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+                Write-Host "Certificate imported into LocalMachine\$store (Import-Certificate)"
+            } catch {
+                Write-Host "Warning: cert import into $store returned error (may already exist): $_"
+            }
+        }
     }
 
     $rebootFlag = Join-Path (Split-Path $log) 'reboot-required'
