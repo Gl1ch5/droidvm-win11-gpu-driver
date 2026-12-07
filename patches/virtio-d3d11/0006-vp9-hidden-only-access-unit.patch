@@ -1,0 +1,42 @@
+diff --git a/d3d11_video.c b/d3d11_video.c
+index 7ab3938..831b2da 100644
+--- a/d3d11_video.c
++++ b/d3d11_video.c
+@@ -10387,6 +10387,7 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+      * and the upload target come from that job instead of from this BeginFrame.
+      * `pipeline_used` selects between the two in the upload tail below. */
+     BOOL pipeline_used = FALSE;
++    BOOL vp9_shown = FALSE;
+     /* §5.4 DEFERRED (round 23): this EndFrame only queued a job.  The pipeline
+      * tail below (upload, statistics, failure branches) is serial-path code and
+      * must not run: the picture is uploaded by decoder_texture_sync() when the
+@@ -10535,6 +10536,7 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+                  "buffer is the access unit", __FUNCTION__, object->bitstream_size);
+         }
+         memset(&timing, 0, sizeof(timing));
++        vp9_shown = FALSE;
+         for (frame_index = 0; frame_index < object->vp9_unit.count; frame_index++) {
+             const UINT8 *frame;
+             UINT frame_offset;
+@@ -10679,6 +10681,7 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+                                      &info))
+                 return;
+             object->vp9_frames++;
++            vp9_shown = TRUE;
+             send_data = frame;
+             send_size = frame_size;
+             elapsed = timing.elapsed_ms;
+@@ -10702,6 +10705,13 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+                 }
+             }
+         }
++        /* An access unit made only of show_frame=0 pictures (Chromium splits
++         * superframes and submits the hidden alt-ref on its own) produces no
++         * picture: there is nothing to upload, and `info` was never filled.
++         * Falling through used to fail the frame with a garbage size, so every
++         * YouTube VP9 stream died on its first alt-ref. */
++        if (!vp9_shown)
++            return;
+         t_send0 = timing.start_qpc;
+     } else if (object->codec == VIRTIO_WDDM_CODEC_HEVC) {
+         /* P-BATCH HEVC.  The access unit is exactly what the client put in
