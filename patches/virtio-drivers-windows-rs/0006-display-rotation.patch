@@ -1,0 +1,33 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 7998556..b6c9b96 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -3413,9 +3413,12 @@ impl Adapter {
+ 
+                     content_transformation.RotationSupport = unsafe { zeroed() };
+                     content_transformation.RotationSupport.set_Identity(true as _);
+-                    content_transformation.RotationSupport.set_Rotate90(false as _);
+-                    content_transformation.RotationSupport.set_Rotate180(false as _);
+-                    content_transformation.RotationSupport.set_Rotate270(false as _);
++                    // The source mode keeps the target's orientation for every rotation:
++                    // DWM renders the rotated desktop into it (pre-rotation), so the
++                    // scanout needs no change at all.
++                    content_transformation.RotationSupport.set_Rotate90(true as _);
++                    content_transformation.RotationSupport.set_Rotate180(true as _);
++                    content_transformation.RotationSupport.set_Rotate270(true as _);
+                     content_transformation.RotationSupport.set_Offset0(true as _);
+                     content_transformation.RotationSupport.set_Offset90(false as _);
+                     content_transformation.RotationSupport.set_Offset180(false as _);
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 7fe1db6..d4d0013 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -909,6 +909,8 @@ pub fn check_vidpn_present_path(num_scanouts: u8, path: &D3DKMDT_VIDPN_PRESENT_P
+     match path.ContentTransformation.Rotation {
+         D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_IDENTITY |
+         D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_ROTATE90 |
++        D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_ROTATE180 |
++        D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_ROTATE270 |
+         D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_NOTSPECIFIED |
+         D3DKMDT_VIDPN_PRESENT_PATH_ROTATION::D3DKMDT_VPPR_UNINITIALIZED => {},
+         _ => {

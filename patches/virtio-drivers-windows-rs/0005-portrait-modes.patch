@@ -1,0 +1,27 @@
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 189d259..3ff5081 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -1465,7 +1465,22 @@ impl VidPnOutput {
+                     }
+                 )
+             )
++            .collect::<Vec<MonitorMode>>();
++
++        // Portrait modes: the host follows the committed scanout size, so offering
++        // rotated EDID modes plus phone-shaped ones gives a native portrait desktop
++        // without changing the VM config (the driver does not support rotation).
++        let mut modes = modes;
++        const PORTRAIT_EXTRA: [(u32, u32); 5] = [(1216, 2688), (1080, 2400), (1080, 1920), (900, 1600), (720, 1600)];
++        let rotated: Vec<(u32, u32)> = modes.iter()
++            .filter(|m| m.width > m.height)
++            .map(|m| (m.height, m.width))
+             .collect();
++        for (width, height) in rotated.into_iter().chain(PORTRAIT_EXTRA) {
++            if !modes.iter().any(|m| m.width == width && m.height == height) {
++                modes.push(MonitorMode { width, height, refresh_rate });
++            }
++        }
+ 
+         let flipq = Arc::new(ArrayQueue::new(128));
+ 
