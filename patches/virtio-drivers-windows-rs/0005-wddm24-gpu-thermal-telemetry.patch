@@ -446,7 +446,7 @@ index e6bc177..0d938b4 100644
 +                        bios_version: [0u16; 32],
 +                        gpu_architecture: [0u16; 32],
 +                    };
-+                    write_utf16_fixed(&mut out.bios_version, "DroidVM-Turnip");
++                    write_utf16_fixed(&mut out.bios_version, "QC-ADRENO750-1.32");
 +                    write_utf16_fixed(&mut out.gpu_architecture, "Adreno 750");
 +                    unsafe {
 +                        core::ptr::copy_nonoverlapping(
