@@ -59,6 +59,17 @@ if ($env:SIGN_PFX_BASE64) {
 }
 Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'Qualcomm-Adreno.cer') | Out-Null
 
+if (-not ('PeCheckSumHelper' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PeCheckSumHelper {
+    [DllImport("imagehlp.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MapFileAndCheckSum(string Filename, out uint HeaderSum, out uint CheckSum);
+}
+"@
+}
+
 function Scrub-PeDebugDir($files) {
     foreach ($fp in @($files)) {
         if (-not (Test-Path -LiteralPath $fp)) { continue }
@@ -72,30 +83,40 @@ function Scrub-PeDebugDir($files) {
         $dbgEntry = $ddOff + (6 * 8)
         $dbgRva = [BitConverter]::ToUInt32($b, $dbgEntry)
         $dbgSz  = [BitConverter]::ToUInt32($b, $dbgEntry + 4)
-        if ($dbgRva -eq 0 -or $dbgSz -lt 28) { continue }
-        $numSec = [BitConverter]::ToUInt16($b, $pe + 6)
-        $optSz  = [BitConverter]::ToUInt16($b, $pe + 20)
-        $secOff = $opt + $optSz
-        $dbgRaw = 0
-        for ($i = 0; $i -lt $numSec; $i++) {
-            $s = $secOff + ($i * 40)
-            $va = [BitConverter]::ToUInt32($b, $s + 12)
-            $vs = [BitConverter]::ToUInt32($b, $s + 16)
-            $rp = [BitConverter]::ToUInt32($b, $s + 20)
-            if ($dbgRva -ge $va -and $dbgRva -lt ($va + $vs)) { $dbgRaw = $rp + ($dbgRva - $va); break }
-        }
-        if ($dbgRaw -gt 0 -and ($dbgRaw + $dbgSz) -le $b.Length) {
-            for ($e = 0; $e -lt $dbgSz; $e += 28) {
-                $szData = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 16)
-                $ptrRaw = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 24)
-                if ($ptrRaw -gt 0 -and ($ptrRaw + $szData) -le $b.Length) {
-                    [Array]::Clear($b, [int]$ptrRaw, [int]$szData)
-                }
+        if ($dbgRva -ne 0 -and $dbgSz -ge 28) {
+            $numSec = [BitConverter]::ToUInt16($b, $pe + 6)
+            $optSz  = [BitConverter]::ToUInt16($b, $pe + 20)
+            $secOff = $opt + $optSz
+            $dbgRaw = 0
+            for ($i = 0; $i -lt $numSec; $i++) {
+                $s = $secOff + ($i * 40)
+                $va = [BitConverter]::ToUInt32($b, $s + 12)
+                $vs = [BitConverter]::ToUInt32($b, $s + 16)
+                $rp = [BitConverter]::ToUInt32($b, $s + 20)
+                if ($dbgRva -ge $va -and $dbgRva -lt ($va + $vs)) { $dbgRaw = $rp + ($dbgRva - $va); break }
             }
-            [Array]::Clear($b, [int]$dbgRaw, [int]$dbgSz)
+            if ($dbgRaw -gt 0 -and ($dbgRaw + $dbgSz) -le $b.Length) {
+                for ($e = 0; $e -lt $dbgSz; $e += 28) {
+                    $szData = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 16)
+                    $ptrRaw = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 24)
+                    if ($ptrRaw -gt 0 -and ($ptrRaw + $szData) -le $b.Length) {
+                        [Array]::Clear($b, [int]$ptrRaw, [int]$szData)
+                    }
+                }
+                [Array]::Clear($b, [int]$dbgRaw, [int]$dbgSz)
+            }
+            [Array]::Clear($b, [int]$dbgEntry, 8)
+            [IO.File]::WriteAllBytes($fp, $b)
         }
-        [Array]::Clear($b, [int]$dbgEntry, 8)
-        [IO.File]::WriteAllBytes($fp, $b)
+        # Always recompute PE OptionalHeader.CheckSum before signtool (required by Windows kernel loader for .sys!)
+        [uint32]$hdrSum = 0; [uint32]$calcSum = 0
+        $chkRc = [PeCheckSumHelper]::MapFileAndCheckSum($fp, [ref]$hdrSum, [ref]$calcSum)
+        if ($chkRc -ne 0) { throw "MapFileAndCheckSum failed ($chkRc) on $fp" }
+        if ($hdrSum -ne $calcSum) {
+            $csBytes = [BitConverter]::GetBytes([uint32]$calcSum)
+            [Array]::Copy($csBytes, 0, $b, [int]($opt + 64), 4)
+            [IO.File]::WriteAllBytes($fp, $b)
+        }
     }
 }
 
@@ -103,6 +124,15 @@ function Sign($files) {
     Scrub-PeDebugDir $files
     & $signtool.FullName sign /fd SHA256 /f $pfx /p $pw $files
     if ($LASTEXITCODE) { throw "signtool failed on $files" }
+    foreach ($fp in @($files)) {
+        if ($fp -match '\.(sys|dll|exe)$' -and (Test-Path -LiteralPath $fp)) {
+            [uint32]$hdrSum = 0; [uint32]$calcSum = 0
+            $chkRc = [PeCheckSumHelper]::MapFileAndCheckSum($fp, [ref]$hdrSum, [ref]$calcSum)
+            if ($chkRc -ne 0 -or $hdrSum -ne $calcSum) {
+                throw ("PE CheckSum mismatch after sign on {0}: Header=0x{1:X8} Calc=0x{2:X8} rc={3}" -f $fp, $hdrSum, $calcSum, $chkRc)
+            }
+        }
+    }
 }
 Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
 
