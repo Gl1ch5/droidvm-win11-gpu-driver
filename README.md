@@ -1,166 +1,174 @@
-# droidvm-gpu-build
+# droidvm-win11-gpu-driver
 
-**English** | [Русский](README.ru.md)
+**English** | [日本語](README.ja.md) | [Русский](README.ru.md)
 
-An **unofficial** automated build of the VirtIO-GPU display driver for
-**Windows 11 ARM64** running in the [DroidVM](https://github.com/Droid-VM)
-virtual machine (tested on Snapdragon 8 Gen 5 / Adreno 829).
+An **unofficial** automated build of the VirtIO-GPU & VirtIO-Media display/VPU
+drivers for **Windows 11 ARM64** running in the [DroidVM](https://github.com/Droid-VM)
+virtual machine (tested on Snapdragon 8 Elite Gen 5 / Adreno 829).
 
-> ⚠️ This is **not** an official release. The driver was written by **anonymix007**
-> and the **DroidVM team**; this repository only builds their open-source code
-> with GitHub Actions and packages it into an installer. Build/packaging bugs
-> belong to this repository, not to the driver authors. Please do not file bug
-> reports about this build with the authors.
+> ⚠️ This is **not** an official release. The drivers were written by **anonymix007**
+> and the **DroidVM team**; this repository builds their open-source code with
+> local patches via GitHub Actions (or WSL) and packages it into an installer/zip.
+> Build, packaging, and patch issues belong to this repository, not to the
+> upstream authors. Please do not file bug reports about this build with the
+> upstream authors.
 >
 > Free of charge, **not for sale**. No warranty of any kind.
 
-## Status (November 3, 2026, build-42)
+## Status (December 8, 2026)
 
-The build is tuned for one specific setup: **DroidVM (dev 3348830) on
-Snapdragon 8 Gen 5 / Adreno 829, Windows 11 ARM64**, tested in DroidVM on a
-real device.
+Tested on **DroidVM 0.0.6.r568 (dev) on Snapdragon 8 Elite Gen 5 / Adreno 829,
+Windows 11 25H2 ARM64**.
 
-![Task Manager: Qualcomm Adreno 829 (DroidVM) in Windows 11 ARM64](docs/img/task-manager-adreno829.jpg)
+![Task Manager and Minecraft 26.3 on Qualcomm Adreno 829 (DroidVM) in Windows 11 ARM64](docs/img/task-manager-mcje-adreno829.png)
 
-*Task Manager in Windows 11 ARM64 under DroidVM: GPU is Qualcomm Adreno 829, build-37.*
+*Windows 11 ARM64 under DroidVM: Task Manager (Qualcomm Adreno 829) alongside Minecraft 26.3 running on native ARM64 Vulkan 1.4 (Turnip) at 117 fps.*
 
-**Works (verified on the device):**
-- hardware-accelerated desktop: `dwm.exe` renders through our DirectX 11
-  driver → DXVK → Vulkan (Turnip) → the phone's Adreno 829 GPU;
-- DirectX 11 / 10 applications, feature level **D3D 11_1** (dxdiag: 11_1 … 9_1);
-- Chrome / Edge on the GPU, YouTube 4K video plays almost without lag;
-- Windows 11 transparency and effects, Task Manager sees the GPU (3D load, VRAM);
-- touch input at 1920x1080 in DroidVM.
+### Works (verified on device)
+- **Hardware-accelerated desktop**: `dwm.exe` renders via D3D11 → DXVK → Vulkan
+  (Turnip) → Adreno 829. Earlier A8xx UI shadow/font corruption is fixed.
+- **DirectX 10 / 11**: hardware-accelerated D3D11 apps and browsers (Chrome / Edge).
+- **Native ARM64 Vulkan 1.4 (Turnip)**: works directly via `vulkan_freedreno.dll`
+  (verified with Minecraft 26.3 on ARM64 OpenJDK 25 + RenderPearl Vulkan at 32 chunks).
+- **Hardware video decode (`virtio_media.sys`)**: built from Droid-VM's
+  `wip/winvpu` branch (decode only; encoder MFTs omitted). Supports MediaCodec
+  and direct Qualcomm `msm_vidc` (with `msm_prime=Y` `udmabuf`). Includes VP9
+  alt-ref (hidden-only) access unit fix; 4K VP9/AV1 plays with very low drops
+  (set user env `VIRTIO_WDDM_OWNED=all` for zero-copy capture).
+- **Dynamic resolution, portrait modes & display rotation**: scanout rect
+  follows committed modes, portrait presets (e.g. `720x1600`, `1080x2400`,
+  `1216x2688`), 0°/90°/180°/270° rotation, and only active scanouts are reported.
+- **Windows Settings Display page & Screen Rotate**: resolution and orientation
+  dropdowns work when `BasicDisplay` is disabled (see notes below).
 
-**Known issues:**
-- artifacts in Windows' own UI elements: white rectangles instead of some
-  system text and garbage on classic window frames (browsers, video and DirectX
-  apps render cleanly). Turnip optimizations, ClearType, shadows, MPO, timeouts,
-  256-byte row pitch and uncached memory mapping are already ruled out;
-  investigation continues (details in [docs/STATUS.md](docs/STATUS.md));
-- **DirectX 12 device creation fails** (`vkd3d_create_device failed`), DX12 games do not run yet;
-- **DirectX 9**: no dedicated driver, such apps fall back to software (WARP);
-- **no OpenGL** yet, planned via Mesa Zink (OpenGL on top of our Vulkan);
-- Vulkan applications have not been tested directly yet.
+### Known limitations
+- **DirectX 12**: device creation still fails (`vkd3d_create_device failed`).
+- **DirectX 9**: no dedicated driver (falls back to WARP / D3D9On12).
+- **OpenGL**: no native OpenGL ICD yet (Zink not bundled).
+- **x64 (ARM64EC) / x86 (32-bit)**: UMDs are ARM64-only for now; use ARM64
+  native builds of apps/runtimes where possible (e.g. ARM64 OpenJDK).
+- **Host VA slice limit (32 contexts)**: opening many GPU-accelerated apps
+  (e.g. Teams / WebView2) may hit `out of VA slices (32 contexts)` on stock
+  host `libvirglrenderer.so`. See `host/patches/0002-drm2kgsl-128-va-slices.patch`.
 
-### Changes on top of the authors' sources (for DroidVM dev)
-- `vulkan_freedreno.dll` is linked statically (otherwise it failed to load: libz/libwinpthread);
-- the kernel driver reads the GPU memory pool address from the registry: crosvm in
-  DroidVM dev does not report it (feature `DROIDVM_BOOT_POOL`); the INF default is for a **3 GB** VM;
-- Turnip recognizes Adreno 829 by the ID `0x44030a00` reported by the host;
-- a custom host `libvirglrenderer.so` (releases `host-N`) fixes a memory-binding error (EINVAL);
-- the **DroidVM GPU** app (below) and automatic log collection.
+## Patches & changes on top of upstream sources
+
+Exact upstream commits are pinned in [`versions.env`](versions.env) (`*_COMMIT`).
+
+- **KMD (`patches/virtio-drivers-windows-rs/`)**:
+  - `0001`: read GPU memory pool base/size from the registry (`Parameters\PoolBase*`).
+  - `0002` / `0003`: 256-byte GDI surface pitch & uncached CPU-visible allocations.
+  - `0004`: scanout rect follows the committed display mode (fixes black screen on mode change).
+  - `0005`: add portrait display modes (`1216x2688`, `1080x2400`, `1080x1920`, `900x1600`, `720x1600`, plus rotated EDID modes).
+  - `0006`: advertise 90°/180°/270° rotation support (DWM pre-rotation).
+  - `0007`: report only active scanouts instead of all 16 (removes unused phantom outputs).
+- **D3D11 UMD (`patches/virtio-d3d11/`)**:
+  - `0001`–`0005`: Triton / A8xx fixes (min-precision, ROVs, input signatures, FL 11_0 cap).
+  - `0006`: handle VP9 hidden-only (alt-ref) access units without failing decode.
+  - `0007`: `PERF60` timing summary for decode pipeline profiling.
+- **Packaging**:
+  - `package/freedreno_icd.aarch64.json` uses `".\\vulkan_freedreno.dll"` so the
+    Windows Vulkan Loader resolves the DLL from the DriverStore directory.
+  - Ships `virtio_media.sys` (VPU decode) alongside `virtio_wddm_rs.sys`.
+  - Static linking of `vulkan_freedreno.dll` (no external `libz`/`libwinpthread`).
+- **Host helpers**:
+  - `.github/workflows/udmabuf.yml`: builds Droid-VM's `udmabuf` kernel module
+    with `msm_prime` support for `android16-6.12` (required for `msm_vidc`).
+  - `host/`: patches and scripts for custom `libvirglrenderer.so`.
 
 ## Required DroidVM settings
-- Graphics: Renderer **VirGL**, Graphics API **Native Context**, Host driver **DRM to KGSL**,
-  Virtio-GPU → **Enable display device** on, resolution **1920x1080**;
-- Protected VM: **Pseudo Unprotected**; VM memory **5 GB or more** is recommended
-  (3 GB is not enough for Windows). The GPU pool sits at the end of VM memory, so when
-  you change memory or "Command buffer pool size", first set the same values in the app
-  ("System" → "Apply"), otherwise you get a black screen;
-- emergency exit: turn off Enable display device and Windows boots without the driver.
 
-## DroidVM GPU app
-`DroidVM-GPU.exe` (release `app-latest`): driver and GPU status, load,
-log upload, Turnip fix toggles, installing new driver builds. It updates itself
-(checks every minute) and notifies about new driver builds; the driver is
-installed only when you press the button.
+- **Graphics**: Renderer **VirGL**, Graphics API **Native Context**, Host
+  driver **DRM to KGSL**.
+- **Display**: enable **gpu-0 only** — enabling `SimpleFB` together with `gpu-0`
+  hangs boot before the Windows kernel.
+  - *Emergency recovery*: turn `gpu-0` **off** and `SimpleFB` **on**.
+- **Protected VM**: **Pseudo Unprotected**.
+- **GPU pool registry**: `HKLM\SYSTEM\CurrentControlSet\Services\VirtioGpu\Parameters`
+  must match VM RAM and "Command buffer pool size" using
+  `base = 0x80000000 + RAM - pool` (e.g. 8 GiB RAM / 512 MiB pool →
+  `PoolBaseHigh=2`, `PoolBaseLow=0x60000000`, `PoolSizeMiB=512`).
+- **VPU (`msm_vidc`)**: requires the `msm_prime=Y` `udmabuf` module on the host.
+  Never start the VM with `msm_vidc` while `msm_prime=N`.
+- **Windows Settings Display page / Screen Rotate (`BasicDisplay` conflict)**:
+  because `virtio-gpu` is PCI class `0380`, Windows leaves `ROOT\BASICDISPLAY`
+  holding the UEFI GOP as inactive `\\.\DISPLAY1`, which makes
+  `QueryDisplayConfig(QDC_ALL_PATHS)` fail with `ERROR_GEN_FAILURE` (greying out
+  Settings' resolution/orientation dropdowns and blocking Screen Rotate).
+  Setting `HKLM\SYSTEM\CurrentControlSet\Services\BasicDisplay` `Start` to `4`
+  (Disabled) and rebooting fixes both.
+  > ⚠️ Make sure SSH/RDP recovery is working first. If you ever need to fall
+  > back to `SimpleFB`, restore `BasicDisplay` `Start=1` before switching.
 
-## Download
+## Download & Installation
 
 See [Releases](../../releases):
 
 | File | Description |
 |---|---|
-| `DroidVM-GPU-Setup.exe` | installer: installs the test certificate and the driver, offers a reboot |
-| `DroidVM-GPU-Uninstall.exe` | rollback: removes the driver and certificate, turns TESTSIGNING off (if the installer enabled it) |
-| `DroidVM-GPU-driver.zip` | the same package for manual installation with `pnputil` |
-| `SHA256SUMS.txt` | checksums |
+| `DroidVM-GPU-Setup.exe` | Installer: imports the test certificate, installs the drivers, offers a reboot |
+| `DroidVM-GPU-Uninstall.exe` | Rollback: removes the driver and certificate |
+| `DroidVM-GPU-driver.zip` | Zip package for manual installation with `package\install.ps1` / `pnputil` |
+| `SHA256SUMS.txt` | Checksums |
 
-## Installation
+1. **Back up your VM disk (`.qcow2`)** before installing.
+2. Enable Hugepages in DroidVM if available and set `gpu-0` on / `SimpleFB` off.
+3. Inside Windows (as Administrator), run `DroidVM-GPU-Setup.exe` or extract
+   `DroidVM-GPU-driver.zip` and run `package\install.ps1`.
+   (Test signing `bcdedit /set testsigning on` is required for test-signed drivers.)
+4. Set the GPU pool registry values to match your VM RAM / pool size, then reboot.
 
-1. **Clone (copy) the VM disk.** The kernel driver is experimental; if Windows
-   fails to boot, restoring the copy is the easiest way back.
-2. In DroidVM, enable the Hugepage reserve (~3 GB) before starting Windows.
-3. Inside Windows, run `DroidVM-GPU-Setup.exe` as administrator. It:
-   - creates a restore point (if System Protection is enabled);
-   - imports the certificate `DroidVM GPU Test (unofficial build)` into
-     "Trusted Root Certification Authorities" and "Trusted Publishers" (local machine);
-   - enables test signing `bcdedit /set testsigning on` (a test-signed kernel
-     driver will not load without it; impossible with Secure Boot on);
-   - installs the driver with `pnputil /add-driver ... /install`;
-   - offers a reboot.
-4. After the reboot, Device Manager should show
-   "Qualcomm Adreno 829 (DroidVM, unofficial build)" ("VirtIO GPU 3D controller" before build-37).
-5. DroidVM graphics mode must be **Native Context** (see settings above).
-   **Vulkan** (Venus) mode is not supported by this build.
-
-Logs: `C:\ProgramData\DroidVM-GPU\install.log`, `uninstall.log`.
-
-## Rollback
-
-Any of these, then reboot:
-
-- "Settings → Apps → Installed apps → DroidVM GPU driver → Uninstall";
-- `DroidVM-GPU-Uninstall.exe`;
-- manually (PowerShell as administrator):
-  ```powershell
-  pnputil /enum-drivers   # find oemNN.inf with virtio_wddm_rs.inf
-  pnputil /delete-driver oemNN.inf /uninstall /force
-  bcdedit /set testsigning off
-  ```
-- if Windows does not boot, restore the VM disk clone (or Safe Mode → remove the driver).
-
-After removal Windows falls back to "Microsoft Basic Display Adapter".
+### Rollback
+- Uninstall via **Settings → Apps → Installed apps → DroidVM GPU driver**, or
+  run `DroidVM-GPU-Uninstall.exe` / `package\uninstall.ps1`, or remove with
+  `pnputil /delete-driver oemNN.inf /uninstall /force`.
 
 ## What's inside
 
 | Package file | Source |
 |---|---|
-| `virtio_wddm_rs.sys` — WDDM kernel driver (Rust) | [Droid-VM/virtio-drivers-windows-rs](https://github.com/Droid-VM/virtio-drivers-windows-rs/tree/wingpu) |
-| `dx11um_virtio.dll` — DirectX 10/11 (DXVK inside) | [Droid-VM/virtio-d3d11](https://github.com/Droid-VM/virtio-d3d11/tree/wingpu), [Droid-VM/dxvk](https://github.com/Droid-VM/dxvk/tree/wingpu) |
+| `virtio_wddm_rs.sys` — WDDM kernel driver (Rust) | [Droid-VM/virtio-drivers-windows-rs](https://github.com/Droid-VM/virtio-drivers-windows-rs/tree/wip/winvpu) (`wip/winvpu`) |
+| `virtio_media.sys` — VirtIO-Media VPU driver (Rust) | [Droid-VM/virtio-drivers-windows-rs](https://github.com/Droid-VM/virtio-drivers-windows-rs/tree/wip/winvpu) (`wip/winvpu`) |
+| `dx11um_virtio.dll` — DirectX 10/11 + D3D11 Video (DXVK) | [Droid-VM/virtio-d3d11](https://github.com/Droid-VM/virtio-d3d11/tree/wip/winvpu) (`wip/winvpu`), [Droid-VM/dxvk](https://github.com/Droid-VM/dxvk/tree/wingpu) |
 | `dx12um_virtio.dll` — DirectX 12 | [Droid-VM/virtio-d3d12](https://github.com/Droid-VM/virtio-d3d12/tree/wingpu) + [Droid-VM/vkd3d-proton](https://github.com/Droid-VM/vkd3d-proton/tree/wingpu) |
-| `vulkan_freedreno.dll` — Vulkan (Turnip) | [Droid-VM/mesa](https://github.com/Droid-VM/mesa/tree/wingpu) |
-| `droidvm_vulkan.dll` — Vulkan loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) |
+| `vulkan_freedreno.dll` + `freedreno_icd.aarch64.json` — Vulkan 1.4 (Turnip) | [Droid-VM/mesa](https://github.com/Droid-VM/mesa/tree/wingpu) |
+| `droidvm_vulkan.dll` — Khronos Vulkan Loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) |
 
-Exact commits for each build are listed in the release notes.
-
-### Differences from the authors' build
-
-The authors' build script is not published, so:
-
-- WDK headers and libraries come from NuGet (`Microsoft.Windows.WDK.ARM64`,
-  `Microsoft.Windows.SDK.CPP`, version in `versions.env`) instead of the EWDK;
-  a case-insensitive `-vfsoverlay` is generated for clang;
-- the `aarch64-pc-windows-msvc` target is added to the driver's `.cargo/config.toml`
-  (a copy of the x86_64 settings);
-- the source INF is x64-only, so this repository has its own ARM64 INF (`package/virtio_wddm_rs.inx`);
-- the dxil-spirv submodule in vkd3d-proton points to an unpublished commit:
-  the nearest public one is used + the patch in `patches/dxil-spirv`;
-- **Venus (`vulkan_virtio.dll`) is not included**: in the public mesa branch Venus
-  has no Windows backend (vtest excluded, no WDDM renderer), so it does not link;
-- the driver is signed with a **test** certificate generated during the build
-  (or from the `SIGN_PFX_BASE64`/`SIGN_PFX_PASSWORD` secret).
+Exact commits for each build are pinned in [`versions.env`](versions.env) and
+listed in the release notes.
 
 ## Building
 
-Everything is done by [`.github/workflows/build.yml`](.github/workflows/build.yml):
-Linux (llvm-mingw, Rust nightly, meson) builds the binaries, a Windows runner
-creates the catalog (Inf2Cat), signs it (signtool) and builds the installer
-(Inno Setup). Locally on Linux:
+### GitHub Actions (CI)
+[`.github/workflows/build.yml`](.github/workflows/build.yml) builds all binaries
+on Linux (`llvm-mingw`, Rust nightly, Meson) and packages/signs them on Windows
+(`Inf2Cat`, `signtool`, Inno Setup). Passing `kmd_only=true` rebuilds only the
+kernel drivers (~2.5 min) and reuses UMDs from the latest release.
 
+### Local KMD build (WSL + Windows)
+For fast KMD iteration (Ubuntu 24.04+ in WSL):
+
+```bash
+# In WSL
+scripts/local-kmd.sh [--fetch]   # builds out/arm64/virtio_wddm_rs.sys (+ virtio_media.sys)
+```
+
+```powershell
+# On Windows (signs with a persistent local test cert and reuses latest release UMDs)
+scripts\pack-local.ps1           # outputs dist-local\DroidVM-GPU-driver.zip
+```
+
+### Full local build on Linux
 ```bash
 scripts/setup-winsdk.sh winsdk
 scripts/fetch-sources.sh
 ARCH=arm64 scripts/build.sh      # output in out/arm64
 ```
 
-Roadmap: A8xx artifacts → DirectX 12 → OpenGL (Zink) → ARM64EC (x64 games) → x86 (32-bit games).
-
 ## License
 
 Driver source code © anonymix007 and the DroidVM team, **GNU AGPL-3.0**
-(see [LICENSE](LICENSE) and the README files of the source repositories). The
+(see [LICENSE](LICENSE) and the source repositories). The build/packaging
 scripts in this repository are distributed under the same terms. Third-party
 components (DXVK, vkd3d-proton, Mesa, Vulkan-Loader) are under their own
 licenses. Selling this build is prohibited.
