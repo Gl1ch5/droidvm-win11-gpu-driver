@@ -12,7 +12,7 @@ Class=Display
 ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
 DriverVer=%%BUILDDATE%%, %%VERSION%%
-CatalogFile=virtio_wddm_rs.cat
+CatalogFile=qcadreno_wddm.cat
 PnpLockdown=1
 
 [DestinationDirs]
@@ -23,32 +23,32 @@ VirtioGpu_Files.Usermode = 13 ; DriverStore
 1 = %DiskId1%,,,""
 
 [SourceDisksFiles]
-virtio_wddm_rs.sys = 1,,
-dx11um_virtio.dll = 1,,
-dx12um_virtio.dll = 1,,
-vulkan_freedreno.dll = 1,,
-droidvm_vulkan.dll = 1,,
-glum_virtio.dll = 1,,
-freedreno_icd.aarch64.json = 1,,
+qcadreno_wddm.sys = 1,,
+qcdx11um.dll = 1,,
+qcdx12um.dll = 1,,
+qcvulkan_icd.dll = 1,,
+qcvulkan_loader.dll = 1,,
+qcglum.dll = 1,,
+qcvulkan_icd.aarch64.json = 1,,
 ;@EXTRA_SOURCEDISKSFILES@
 
 [Manufacturer]
 %ManufacturerName%=Standard,NTarm64.10.0...16299
 
 [Standard.NTarm64.10.0...16299]
-%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_1AF4&DEV_1050&SUBSYS_11001AF4&REV_01
-%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_1AF4&DEV_1050
+%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_8650&SUBSYS_865017CB&REV_01
+%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_8650
 
 [VirtioGpu_Files.Driver]
-virtio_wddm_rs.sys,,,2
+qcadreno_wddm.sys,,,2
 
 [VirtioGpu_Files.Usermode]
-dx11um_virtio.dll,,,0
-dx12um_virtio.dll,,,0
-vulkan_freedreno.dll,,,0
-droidvm_vulkan.dll,,,0
-glum_virtio.dll,,,0
-freedreno_icd.aarch64.json,,,0
+qcdx11um.dll,,,0
+qcdx12um.dll,,,0
+qcvulkan_icd.dll,,,0
+qcvulkan_loader.dll,,,0
+qcglum.dll,,,0
+qcvulkan_icd.aarch64.json,,,0
 ;@EXTRA_USERMODE_FILES@
 
 [VirtioGpu_Inst]
@@ -58,7 +58,7 @@ CopyFiles=VirtioGpu_Files.Driver, VirtioGpu_Files.Usermode
 AddReg=VirtioGpu_DeviceSettings
 
 [VirtioGpu_Inst.Services]
-AddService = VirtioGpu,0x00000002,VirtioGpu_Service_Inst, VirtioGpu_EventLog_Inst
+AddService = QcAdrenoGpu,0x00000002,VirtioGpu_Service_Inst, VirtioGpu_EventLog_Inst
 
 [VirtioGpu_Inst.HW]
 AddReg = VirtioGpu_PCI_MSIX
@@ -67,7 +67,7 @@ AddReg = VirtioGpu_PCI_MSIX
 ServiceType = %SERVICE_KERNEL_DRIVER%
 StartType = %SERVICE_DEMAND_START%
 ErrorControl = %SERVICE_ERROR_IGNORE%
-ServiceBinary = %13%\virtio_wddm_rs.sys
+ServiceBinary = %13%\qcadreno_wddm.sys
 AddReg = VirtioGpu_Service_AddReg
 
 [VirtioGpu_Service_AddReg]
@@ -88,11 +88,11 @@ HKR,,TypesSupported,%REG_DWORD%,7
 
 [VirtioGpu_DeviceSettings]
 ; Slots: D3D9 (empty -> Windows uses D3D9On12), D3D10, D3D11, D3D12
-HKR,, UserModeDriverName,          %REG_MULTI_SZ%, <>,%13%\dx11um_virtio.dll,%13%\dx11um_virtio.dll,%13%\dx12um_virtio.dll
-HKR,, OpenGLDriverName,            %REG_MULTI_SZ%, %13%\glum_virtio.dll
+HKR,, UserModeDriverName,          %REG_MULTI_SZ%, <>,%13%\qcdx11um.dll,%13%\qcdx11um.dll,%13%\qcdx12um.dll
+HKR,, OpenGLDriverName,            %REG_MULTI_SZ%, %13%\qcglum.dll
 HKR,, OpenGLFlags,                 %REG_DWORD%,    0x00000003
 HKR,, OpenGLVersion,               %REG_DWORD%,    0x00001000
-HKR,, VulkanDriverName,            %REG_SZ%,       %13%\freedreno_icd.aarch64.json
+HKR,, VulkanDriverName,            %REG_SZ%,       %13%\qcvulkan_icd.aarch64.json
 HKR,, D3D12Enable,                 %REG_DWORD%,    1
 HKR,, D3D12FeatureLevelOverride,   %REG_DWORD%,    0
 ;@EXTRA_REG@

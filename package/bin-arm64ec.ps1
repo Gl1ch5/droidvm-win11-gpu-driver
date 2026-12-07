@@ -8,17 +8,18 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $ecOut = Join-Path $Bin 'out\arm64ec'
-$ecDlls = @(
-    'dx11um_virtio_arm64ec.dll',
-    'dx12um_virtio_arm64ec.dll',
-    'vulkan_freedreno_arm64ec.dll',
-    'droidvm_vulkan_arm64ec.dll',
-    'glum_virtio_arm64ec.dll'
-)
-foreach ($d in $ecDlls) {
-    $src = Join-Path $ecOut $d
+$ecMap = [ordered]@{
+    'dx11um_virtio_arm64ec.dll'    = 'qcdx11um_arm64ec.dll'
+    'dx12um_virtio_arm64ec.dll'    = 'qcdx12um_arm64ec.dll'
+    'vulkan_freedreno_arm64ec.dll' = 'qcvulkan_icd_arm64ec.dll'
+    'droidvm_vulkan_arm64ec.dll'   = 'qcvulkan_loader_arm64ec.dll'
+    'glum_virtio_arm64ec.dll'      = 'qcglum_arm64ec.dll'
+}
+$ecDlls = @($ecMap.Values)
+foreach ($srcName in $ecMap.Keys) {
+    $src = Join-Path $ecOut $srcName
     if (-not (Test-Path -LiteralPath $src)) { throw "Missing ARM64EC binary: $src" }
-    Copy-Item -LiteralPath $src -Destination $Driver -Force
+    Copy-Item -LiteralPath $src -Destination (Join-Path $Driver $ecMap[$srcName]) -Force
 }
 
 # Locate MSVC Hostx64\arm64 (for /MACHINE:ARM64 and /MACHINE:ARM64X) and Hostx64\x64 (for /MACHINE:X64)
@@ -89,11 +90,11 @@ try {
     }
 
     $forwardBases = @(
-        'dx11um_virtio',
-        'dx12um_virtio',
-        'vulkan_freedreno',
-        'droidvm_vulkan',
-        'glum_virtio'
+        'qcdx11um',
+        'qcdx12um',
+        'qcvulkan_icd',
+        'qcvulkan_loader',
+        'qcglum'
     )
 
     $extraFiles = New-Object System.Collections.Generic.List[string]

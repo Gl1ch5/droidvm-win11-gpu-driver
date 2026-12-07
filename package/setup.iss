@@ -32,7 +32,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "media\*"; DestDir: "{app}\media"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "DroidVM-GPU-Test.cer"; DestDir: "{app}"; Flags: ignoreversion
+Source: "QcAdreno-GPU-Test.cer"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README-install.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -51,5 +51,5 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
 [Code]
 function NeedRestart(): Boolean;
 begin
-  Result := FileExists(ExpandConstant('{commonappdata}\DroidVM-GPU\reboot-required'));
+  Result := FileExists(ExpandConstant('{commonappdata}\Qualcomm-Adreno\reboot-required'));
 end;

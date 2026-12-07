@@ -1,13 +1,13 @@
-# DroidVM GPU driver (unofficial build) - install helper, run elevated.
+# Qualcomm Adreno 750 GPU & Venus Media Driver Installer (run elevated).
 param([string]$Dir = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
-$log = Join-Path $env:ProgramData 'DroidVM-GPU\install.log'
+$log = Join-Path $env:ProgramData 'Qualcomm-Adreno\install.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 Start-Transcript -Path $log -Append | Out-Null
 try {
-    try { Checkpoint-Computer -Description 'Before DroidVM GPU driver' -RestorePointType DEVICE_DRIVER_INSTALL } catch { Write-Host "Restore point skipped: $_" }
+    try { Checkpoint-Computer -Description 'Before Qualcomm Adreno GPU driver' -RestorePointType DEVICE_DRIVER_INSTALL } catch { Write-Host "Restore point skipped: $_" }
 
-    $cer = Join-Path $Dir 'DroidVM-GPU-Test.cer'
+    $cer = Join-Path $Dir 'QcAdreno-GPU-Test.cer'
     foreach ($store in 'Root', 'TrustedPublisher') {
         Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
         Write-Host "Certificate imported into LocalMachine\$store"
@@ -17,7 +17,6 @@ try {
     Remove-Item -LiteralPath $rebootFlag -Force -ErrorAction SilentlyContinue
     $needReboot = $false
 
-    # A test-signed kernel driver only loads with TESTSIGNING enabled.
     $bcd = (bcdedit /enum '{current}') -join "`n"
     if ($bcd -notmatch 'testsigning\s+Yes') {
         bcdedit /set testsigning on | Write-Host
@@ -26,31 +25,33 @@ try {
         $needReboot = $true
     }
 
-    # Install VirtIO-Media VPU driver FIRST (before swapping the live WDDM GPU driver,
-    # which can interrupt the hidden installer session on some builds).
-    $mediaInf = Join-Path $Dir 'media\virtio_media.inf'
+    # Clear legacy Mesa debug spam env var if left over
+    foreach ($scope in 'Machine', 'User', 'Process') {
+        if ([Environment]::GetEnvironmentVariable('VDRM_WDDM_DEBUG', $scope)) {
+            [Environment]::SetEnvironmentVariable('VDRM_WDDM_DEBUG', $null, $scope)
+        }
+    }
+
+    # Install Qualcomm Venus Media driver FIRST
+    $mediaInf = Join-Path $Dir 'media\qcvenus_media.inf'
     if (Test-Path $mediaInf) {
         $oldMedia = @()
         $enumM = (pnputil /enum-drivers) -join "`n"
         foreach ($block in ($enumM -split "(?m)^\s*$")) {
-            if ($block -match 'Original Name:\s+virtio_media\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+            if ($block -match 'Original Name:\s+qcvenus_media\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
                 $oldMedia += $Matches[1]
             }
         }
-        Write-Host "Installing VirtIO-Media VPU driver ($mediaInf)..."
+        Write-Host "Installing Qualcomm Venus Media driver ($mediaInf)..."
         pnputil /add-driver "$mediaInf" /install | Write-Host
-        if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (virtio_media) failed with code $LASTEXITCODE" }
+        if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (qcvenus_media) failed with code $LASTEXITCODE" }
         foreach ($oldM in $oldMedia) {
             Write-Host "Removing superseded media driver package $oldM ..."
-            pnputil /delete-driver $oldM /force | Write-Host
-        }
-        if ($oldMedia.Count -gt 0) {
-            pnputil /add-driver "$mediaInf" /install | Write-Host
-            pnputil /scan-devices | Write-Host
+            pnputil /delete-driver $oldM | Write-Host
         }
     }
 
-    # Clear stale DXVK/Mesa shader caches across user & system profiles (including DWM)
+    # Clear stale shader caches across user & system profiles (including DWM)
     foreach ($cacheRoot in @(
         "$env:LOCALAPPDATA\dxvk",
         "$env:LOCALAPPDATA\mesa_shader_cache",
@@ -64,37 +65,24 @@ try {
         }
     }
 
-    # Prevent 2s Windows TDR from resetting GPU during shader compilation
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDelay /t REG_DWORD /d 10 /f | Out-Null
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /t REG_DWORD /d 20 /f | Out-Null
     [Environment]::SetEnvironmentVariable('VDRM_WDDM_VIRTUAL_TIMEOUT_MS', '20000', 'Machine')
-    Write-Host 'Applied TDR timeout defaults (TdrDelay=10s, TdrDdiDelay=20s).'
 
-    # Record existing virtio_wddm_rs.inf packages BEFORE adding the new one.
-    # Never /uninstall the live device first (which can leave PCI\VEN_1AF4&DEV_1050
-    # unbound across reboot); stage & install the new INF first, then prune old
-    # driver-store entries and re-install so Windows binds the new version cleanly.
     $oldInfs = @()
     $enum = (pnputil /enum-drivers) -join "`n"
     foreach ($block in ($enum -split "(?m)^\s*$")) {
-        if ($block -match 'Original Name:\s+virtio_wddm_rs\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
+        if ($block -match 'Original Name:\s+qcadreno_wddm\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
             $oldInfs += $Matches[1]
         }
     }
 
-    $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
-    # Install once without /delete-driver /force or double /install:
-    # force-deleting the old INF while DWM is mid-transition breaks live hot-reload.
+    $inf = Join-Path $Dir 'driver\qcadreno_wddm.inf'
     pnputil /add-driver "$inf" /install | Write-Host
     $gpuRc = $LASTEXITCODE
-    # 0 = ok (live hot-swapped), 3010 = ok (reboot required), 259 = staged (no matching device)
     if ($gpuRc -notin 0, 3010, 259) { throw "pnputil failed with code $gpuRc" }
     if ($gpuRc -eq 3010) { $needReboot = $true }
 
-    # Install Khronos Vulkan Loader (vulkan-1.dll) system-wide:
-    # - System32\vulkan-1.dll (ARM64X pure forwarder -> droidvm_vulkan_arm64.dll / droidvm_vulkan_arm64ec.dll)
-    #   serves both native ARM64 and emulated x64 Vulkan apps (plus Zink OpenGL-on-Vulkan).
-    # - SysWOW64\vulkan-1.dll (x86) serves 32-bit x86 Vulkan apps.
     function Install-SystemDll([string]$src, [string]$dst) {
         if (-not (Test-Path -LiteralPath $src)) { return }
         if (Test-Path -LiteralPath $dst) {
@@ -115,49 +103,45 @@ try {
     $drvDir = Join-Path $Dir 'driver'
     $sys32  = Join-Path $env:SystemRoot 'System32'
     $wow64  = Join-Path $env:SystemRoot 'SysWOW64'
-    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_arm64.dll')   (Join-Path $sys32 'droidvm_vulkan_arm64.dll')
-    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_arm64ec.dll') (Join-Path $sys32 'droidvm_vulkan_arm64ec.dll')
-    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan.dll')         (Join-Path $sys32 'vulkan-1.dll')
-    Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_x86.dll')     (Join-Path $wow64 'vulkan-1.dll')
+    Install-SystemDll (Join-Path $drvDir 'qcvulkan_loader_arm64.dll')   (Join-Path $sys32 'qcvulkan_loader_arm64.dll')
+    Install-SystemDll (Join-Path $drvDir 'qcvulkan_loader_arm64ec.dll') (Join-Path $sys32 'qcvulkan_loader_arm64ec.dll')
+    Install-SystemDll (Join-Path $drvDir 'qcvulkan_loader.dll')         (Join-Path $sys32 'vulkan-1.dll')
+    Install-SystemDll (Join-Path $drvDir 'qcvulkan_loader_x86.dll')     (Join-Path $wow64 'vulkan-1.dll')
 
-    # Clean stale manual Khronos\Vulkan\Drivers entries pointing at superseded virtio_wddm_rs packages
-    # so WDDM VulkanDriverName / VulkanDriverNameWow stay the single clean source (no duplicate GPUs).
+    foreach ($stale in @('droidvm_vulkan_arm64.dll', 'droidvm_vulkan_arm64ec.dll')) {
+        Remove-Item -LiteralPath (Join-Path $sys32 $stale) -Force -ErrorAction SilentlyContinue
+    }
+
     foreach ($vkKey in @(
         'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers',
         'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers'
     )) {
         if (Test-Path $vkKey) {
-            $props = (Get-Item $vkKey).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*freedreno_icd*' }
+            $props = (Get-Item $vkKey).Property | Where-Object {
+                $_ -like '*virtio_wddm_rs*' -or $_ -like '*freedreno_icd*' -or $_ -like '*qcadreno_wddm*' -or $_ -like '*qcvulkan_icd*'
+            }
             foreach ($p in $props) {
                 Remove-ItemProperty -Path $vkKey -Name $p -ErrorAction SilentlyContinue
-                Write-Host "Pruned stale Vulkan registry entry: $vkKey\$p"
             }
         }
     }
 
-    # Live GPU hot-restart recovery: spawn a fresh dwm.exe so Windows drops any cached
-    # UMD modules from the superseded DriverStore directory and re-issues SET_SCANOUT
-    # on the newly started WDDM driver.
     if (-not $needReboot -and $gpuRc -eq 0) {
         Start-Sleep -Milliseconds 600
         $dwm = Get-Process -Name dwm -ErrorAction SilentlyContinue
         if ($dwm) {
-            Write-Host 'Restarting Desktop Window Manager (dwm.exe) to bind new GPU UMD...'
             $dwm | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
         }
-        $disp = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1AF4&DEV_1050*' }
+        $disp = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_17CB&DEV_8650*' }
         if ($disp -and $disp.Status -eq 'OK') {
             Write-Host 'Live GPU hot-restart succeeded (Display Status = OK). No reboot required.'
         } else {
-            Write-Host "Display status after live swap: $($disp.Status) - requesting reboot."
             $needReboot = $true
         }
     }
 
-    # Prune superseded OEM INFs WITHOUT /force (only removes truly unused packages).
     foreach ($oldInf in $oldInfs) {
-        Write-Host "Pruning unused superseded driver package $oldInf ..."
         pnputil /delete-driver $oldInf | Write-Host
     }
 

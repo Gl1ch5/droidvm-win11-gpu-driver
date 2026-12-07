@@ -210,10 +210,10 @@ index e6bc177..0d938b4 100644
 +        }
 +        let thread = KeThread::spawn(worker_main, state_ptr).ok()?;
 +
-+        // Register \Callback\DroidVmThermal for kernel thermal zone consumers
++        // Register \Callback\QcThermalZone for kernel thermal zone consumers
 +        let mut cb_obj: wdk::wdm::PCALLBACK_OBJECT = null_mut();
 +        let mut cb_reg: PVOID = null_mut();
-+        let mut name_buf: Vec<u16> = "\\Callback\\DroidVmThermal".encode_utf16().collect();
++        let mut name_buf: Vec<u16> = "\\Callback\\QcThermalZone".encode_utf16().collect();
 +        let mut ustr = wdk::wdm::UNICODE_STRING {
 +            Length: (name_buf.len() * 2) as u16,
 +            MaximumLength: (name_buf.len() * 2) as u16,
