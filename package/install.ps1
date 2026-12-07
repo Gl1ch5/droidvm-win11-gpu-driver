@@ -13,12 +13,17 @@ try {
         Write-Host "Certificate imported into LocalMachine\$store"
     }
 
+    $rebootFlag = Join-Path (Split-Path $log) 'reboot-required'
+    Remove-Item -LiteralPath $rebootFlag -Force -ErrorAction SilentlyContinue
+    $needReboot = $false
+
     # A test-signed kernel driver only loads with TESTSIGNING enabled.
     $bcd = (bcdedit /enum '{current}') -join "`n"
     if ($bcd -notmatch 'testsigning\s+Yes') {
         bcdedit /set testsigning on | Write-Host
         if ($LASTEXITCODE -ne 0) { throw 'bcdedit /set testsigning on failed (Secure Boot enabled?)' }
         Set-Content (Join-Path (Split-Path $log) 'testsigning-enabled-by-us') '1'
+        $needReboot = $true
     }
 
     # Install VirtIO-Media VPU driver FIRST (before swapping the live WDDM GPU driver,
@@ -78,18 +83,13 @@ try {
     }
 
     $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
+    # Install once without /delete-driver /force or double /install:
+    # force-deleting the old INF while DWM is mid-transition breaks live hot-reload.
     pnputil /add-driver "$inf" /install | Write-Host
-    # 0 = ok, 3010 = ok, reboot required; 259 = no matching device (still staged)
-    if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil failed with code $LASTEXITCODE" }
-
-    foreach ($oldInf in $oldInfs) {
-        Write-Host "Removing superseded driver package $oldInf ..."
-        pnputil /delete-driver $oldInf /force | Write-Host
-    }
-    if ($oldInfs.Count -gt 0) {
-        pnputil /add-driver "$inf" /install | Write-Host
-        pnputil /scan-devices | Write-Host
-    }
+    $gpuRc = $LASTEXITCODE
+    # 0 = ok (live hot-swapped), 3010 = ok (reboot required), 259 = staged (no matching device)
+    if ($gpuRc -notin 0, 3010, 259) { throw "pnputil failed with code $gpuRc" }
+    if ($gpuRc -eq 3010) { $needReboot = $true }
 
     # Install Khronos Vulkan Loader (vulkan-1.dll) system-wide:
     # - System32\vulkan-1.dll (ARM64X pure forwarder -> droidvm_vulkan_arm64.dll / droidvm_vulkan_arm64ec.dll)
@@ -135,5 +135,36 @@ try {
         }
     }
 
-    Write-Host 'Done. Reboot is required.'
+    # Live GPU hot-restart recovery: spawn a fresh dwm.exe so Windows drops any cached
+    # UMD modules from the superseded DriverStore directory and re-issues SET_SCANOUT
+    # on the newly started WDDM driver.
+    if (-not $needReboot -and $gpuRc -eq 0) {
+        Start-Sleep -Milliseconds 600
+        $dwm = Get-Process -Name dwm -ErrorAction SilentlyContinue
+        if ($dwm) {
+            Write-Host 'Restarting Desktop Window Manager (dwm.exe) to bind new GPU UMD...'
+            $dwm | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
+        $disp = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1AF4&DEV_1050*' }
+        if ($disp -and $disp.Status -eq 'OK') {
+            Write-Host 'Live GPU hot-restart succeeded (Display Status = OK). No reboot required.'
+        } else {
+            Write-Host "Display status after live swap: $($disp.Status) - requesting reboot."
+            $needReboot = $true
+        }
+    }
+
+    # Prune superseded OEM INFs WITHOUT /force (only removes truly unused packages).
+    foreach ($oldInf in $oldInfs) {
+        Write-Host "Pruning unused superseded driver package $oldInf ..."
+        pnputil /delete-driver $oldInf | Write-Host
+    }
+
+    if ($needReboot) {
+        Set-Content -Path $rebootFlag -Value '1' -Encoding ASCII
+        Write-Host 'Done. Reboot is required.'
+    } else {
+        Write-Host 'Done. GPU driver restarted cleanly without reboot.'
+    }
 } finally { Stop-Transcript | Out-Null }

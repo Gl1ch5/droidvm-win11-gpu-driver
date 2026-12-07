@@ -20,7 +20,7 @@ OutputBaseFilename={#OutName}
 OutputDir=.
 Compression=lzma2
 SolidCompression=yes
-AlwaysRestart=yes
+AlwaysRestart=no
 LicenseFile=LICENSE.txt
 InfoBeforeFile=README-install.txt
 UninstallDisplayName=Qualcomm Adreno 750 GPU Driver
@@ -47,3 +47,9 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
 Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall.ps1"""; \
   Flags: runhidden waituntilterminated; RunOnceId: "RemoveDriver"
+
+[Code]
+function NeedRestart(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonappdata}\DroidVM-GPU\reboot-required'));
+end;

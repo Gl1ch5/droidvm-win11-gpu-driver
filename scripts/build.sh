@@ -128,6 +128,8 @@ ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll src/galli
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"
 cp "$MB/src/gallium/targets/wgl/glum_virtio.dll" "$OUT/glum_virtio.dll"
 $PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll" "$OUT/glum_virtio.dll"
+grep -qa "Turnip Adreno" "$OUT/vulkan_freedreno.dll" || { echo "ERROR: $OUT/vulkan_freedreno.dll missing Turnip driver code (over-stripped / gc-sections)!"; exit 1; }
+grep -qa "vdrm-wddm" "$OUT/glum_virtio.dll" || { echo "ERROR: $OUT/glum_virtio.dll missing vdrm-wddm code!"; exit 1; }
 endstep
 
 # ---------------------------------------------------------------- Vulkan loader
