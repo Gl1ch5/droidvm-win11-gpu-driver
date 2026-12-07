@@ -5,3 +5,6 @@ stage/
 dist/
 bin/
 wdk-nuget/
+stage-local/
+dist-local/
+build-kmd.log
