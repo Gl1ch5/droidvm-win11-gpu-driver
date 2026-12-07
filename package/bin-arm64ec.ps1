@@ -37,14 +37,33 @@ if (-not (Test-Path -LiteralPath $libArm64))  { throw "MSVC Hostx64\arm64\lib.ex
 if (-not (Test-Path -LiteralPath $libX64))    { throw "MSVC Hostx64\x64\lib.exe not found at $libX64" }
 if (-not (Test-Path -LiteralPath $linkArm64)) { throw "MSVC Hostx64\arm64\link.exe not found at $linkArm64" }
 
-$savedPath = $env:PATH
+$savedEnv = @{
+    PATH    = $env:PATH
+    LIB     = $env:LIB
+    LIBPATH = $env:LIBPATH
+    INCLUDE = $env:INCLUDE
+}
+
+# Initialize Visual Studio ARM64 Developer environment (sets LIB to MSVC ARM64/ARM64X + Windows SDK um/ucrt)
+$work = Join-Path (Split-Path $Driver -Parent) 'arm64x-work'
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $work | Out-Null
+
+$vcvars = Join-Path $vsRoot 'VC\Auxiliary\Build\vcvarsall.bat'
+if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvarsall.bat not found at $vcvars" }
+$vcWrap = Join-Path $work 'init-vc.cmd'
+Set-Content -Path $vcWrap -Value "@call `"$vcvars`" amd64_arm64 >nul || exit /b %errorlevel%`r`n@set" -Encoding ASCII
+$vcOut = & cmd.exe /d /c $vcWrap
+if ($LASTEXITCODE) { throw "vcvarsall.bat amd64_arm64 failed with exit code $LASTEXITCODE" }
+foreach ($line in $vcOut) {
+    if ($line -match '^(PATH|LIB|LIBPATH|INCLUDE)=(.*)$') {
+        Set-Item -Path "Env:$($Matches[1])" -Value $Matches[2]
+    }
+}
 $env:PATH = "$binArm64;$binX64;$env:PATH"
+Write-Host "Initialized vcvarsall amd64_arm64; LIB=$($env:LIB)"
 
 try {
-    $work = Join-Path (Split-Path $Driver -Parent) 'arm64x-work'
-    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force $work | Out-Null
-
     # Prefer MSVC cl.exe (Hostx64\arm64) for empty objs if installed; otherwise use clang-built objs from build-linux.
     $arm64Cl = Join-Path $binArm64 'cl.exe'
     $emptyArm64 = Join-Path $work 'empty_arm64.obj'
@@ -52,9 +71,9 @@ try {
     if (Test-Path -LiteralPath $arm64Cl) {
         $emptyC = Join-Path $work 'empty.c'
         Set-Content -Path $emptyC -Value '/* arm64x pure forwarder placeholder */' -Encoding ASCII
-        & $arm64Cl /nologo /Zl /c "/Fo$emptyArm64" $emptyC 2>&1 | Out-Host
+        & $arm64Cl /nologo /c "/Fo$emptyArm64" $emptyC 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "cl.exe empty_arm64.obj failed" }
-        & $arm64Cl /nologo /Zl /c /arm64EC "/Fo$emptyEc" $emptyC 2>&1 | Out-Host
+        & $arm64Cl /nologo /c /arm64EC "/Fo$emptyEc" $emptyC 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "cl.exe empty_arm64ec.obj failed" }
         Write-Host "Built ARM64X placeholder objs with MSVC cl.exe"
     } else {
@@ -129,17 +148,21 @@ try {
         if ($LASTEXITCODE) { throw "lib.exe X64 failed for $base" }
 
         $fwdImp = Join-Path $work "${base}_fwd.lib"
-        & $linkArm64 /NOLOGO /DLL /NOENTRY /NODEFAULTLIB /MACHINE:ARM64X `
+        & $linkArm64 /NOLOGO /DLL /NOENTRY /MACHINE:ARM64X `
             "/DEFARM64NATIVE:$fA64Def" "/DEF:$fEcDef" `
             $emptyArm64 $emptyEc $libA64 $libEc `
             "/IMPLIB:$fwdImp" "/OUT:$origDll" 2>&1 | Out-Host
         if ($LASTEXITCODE) { throw "link /MACHINE:ARM64X failed for $base" }
 
         $hdrs = & $dumpbin /NOLOGO /HEADERS $origDll | Select-String -Pattern "ARM64X|Dynamic value|machine"
-        Write-Host "Built ARM64X forwarder $base.dll ($($expA64.Count) ARM64 / $($expEc.Count) EC exports): $($hdrs -join ' | ')"
+        $deps = (& $dumpbin /NOLOGO /DEPENDENTS $origDll | Select-String -Pattern '\.dll$') -join ', '
+        Write-Host "Built ARM64X forwarder $base.dll ($($expA64.Count) ARM64 / $($expEc.Count) EC exports): $($hdrs -join ' | ') | deps=[$deps]"
     }
 } finally {
-    $env:PATH = $savedPath
+    foreach ($k in $savedEnv.Keys) {
+        if ($null -eq $savedEnv[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+        else { Set-Item -Path "Env:$k" -Value $savedEnv[$k] }
+    }
 }
 
 $srcDiskLines = ($extraFiles | ForEach-Object { "$_ = 1,," }) -join "`n"
