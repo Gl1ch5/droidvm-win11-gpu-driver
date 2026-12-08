@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64]
+        arch: [arm64, arm64ec]
     steps:
       - uses: actions/checkout@v4
 
