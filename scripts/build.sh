@@ -52,14 +52,17 @@ PY
   fi
   mkdir -p "$OUT/include"
   cbindgen --config "$K/gpu-wddm/cbindgen.toml" "$K/gpu-wddm/src/uapi.rs" > "$OUT/include/virtio_wddm_uapi.h"
-  (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc)
-  cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs.sys"
-  cp "$K/target/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.pdb" "$OUT/" 2>/dev/null || true
+  KMD_TARGET_DIR="${CARGO_TARGET_DIR:-$K/target}"
+  KMD_DIAG_TARGET_DIR="${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR-diag}"
+  KMD_DIAG_TARGET_DIR="${KMD_DIAG_TARGET_DIR:-$K/target-diag}"
+  (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc --target-dir "$KMD_TARGET_DIR")
+  cp "$KMD_TARGET_DIR/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs.sys"
+  cp "$KMD_TARGET_DIR/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.pdb" "$OUT/" 2>/dev/null || true
   # Diagnostic variant: records bring-up checkpoints under
   # HKLM\SYSTEM\CurrentControlSet\Services\VirtioGpu\Parameters\Bringup
   (cd "$K" && cargo build --package virtio-gpu-wddm-rs --target aarch64-pc-windows-msvc \
-     --features bringup-diagnostics --target-dir target-diag)
-  cp "$K/target-diag/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
+     --features bringup-diagnostics --target-dir "$KMD_DIAG_TARGET_DIR")
+  cp "$KMD_DIAG_TARGET_DIR/aarch64-pc-windows-msvc/debug/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
   endstep
 fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h

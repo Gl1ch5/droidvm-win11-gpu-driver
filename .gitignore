@@ -7,4 +7,6 @@ bin/
 wdk-nuget/
 stage-local/
 dist-local/
-build-kmd.log
+build-*.log
+__pycache__/
+*.pyc

@@ -145,18 +145,16 @@ on Linux (`llvm-mingw`, Rust nightly, Meson) and packages/signs them on Windows
 (`Inf2Cat`, `signtool`, Inno Setup). Passing `kmd_only=true` rebuilds only the
 kernel drivers (~2.5 min) and reuses UMDs from the latest release.
 
-### Local KMD build (WSL + Windows)
-For fast KMD iteration (Ubuntu 24.04+ in WSL):
-
-```bash
-# In WSL
-scripts/local-kmd.sh [--fetch]   # builds out/arm64/virtio_wddm_rs.sys (+ virtio_media.sys)
-```
+### Local build (WSL + Windows)
+For fast local KMD (or full) iteration from a single Windows working copy (Ubuntu 24.04+ in WSL; no second repo clone in WSL):
 
 ```powershell
-# On Windows (signs with a persistent local test cert and reuses latest release UMDs)
-scripts\pack-local.ps1           # outputs dist-local\DroidVM-GPU-driver.zip
+# On Windows: copies canonical sources to a temp dir in WSL, builds, copies artifacts
+# back to out/, deletes the WSL temp dir, and test-signs dist-local\DroidVM-GPU-driver.zip
+powershell -ExecutionPolicy Bypass -File scripts\local-build.ps1 -Target kmd -Pack
 ```
+
+`-Target` accepts `kmd` (default), `arm64`, `arm64ec`, or `all`. WinSDK and Cargo caches live under `~/.cache/dvm` in WSL (`-CleanCache` / `-CleanSdk` to reset). You can also run `scripts/pack-local.ps1` standalone against `out/`.
 
 ### Full local build on Linux
 ```bash

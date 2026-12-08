@@ -1,25 +1,30 @@
-# Local counterpart of package.ps1 for quick KMD iterations: packs the KMD built
-# in WSL (scripts/local-kmd.sh) into DroidVM-GPU-driver.zip, test-signed with a
-# persistent local certificate. User-mode DLLs come from the newest release.
-# No installers: install the zip with package\install.ps1 like a release zip.
+# Local counterpart of package.ps1 for quick KMD/UMD iterations: packs the
+# binaries built into this repo's .\out\ (by scripts\local-build.ps1 / local-build.sh)
+# into DroidVM-GPU-driver.zip, test-signed with a persistent local certificate.
+# User-mode DLLs not present in .\out\ are reused from the newest GitHub release.
+# No WSL path access is performed.
 #
-# usage: pwsh scripts\pack-local.ps1 [-Distro Ubuntu-26.04] [-Out dist-local]
+# usage: pwsh scripts\pack-local.ps1 [-Bin out] [-Out dist-local] [-Repo owner/repo]
 param(
-    [string]$Distro = 'Ubuntu-26.04',
-    [string]$WslRepo = '~/dvm/drv',
+    [string]$Bin = 'out',
     [string]$Out = 'dist-local',
-    # UMDs come from this repo's newest release (default: the origin remote)
+    # UMDs come from this repo's newest release when not built locally (default: origin remote)
     [string]$Repo = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
-$home_ = (wsl -d $Distro -- bash -c 'echo $HOME').Trim()
-$repoLinux = $WslRepo -replace '^~', $home_
-$unc = "\\wsl.localhost\$Distro" + ($repoLinux -replace '/', '\')
-$a64 = Join-Path $unc 'out\arm64'
-if (-not (Test-Path "$a64\virtio_wddm_rs.sys")) { throw "no KMD in ${a64}: run scripts/local-kmd.sh in WSL first" }
+$a64 = Join-Path $root (Join-Path $Bin 'arm64')
+$ecLocal = Join-Path $root (Join-Path $Bin 'arm64ec')
+if (-not (Test-Path "$a64\virtio_wddm_rs.sys")) {
+    throw "no KMD in ${a64}: run scripts\local-build.ps1 first"
+}
+
+$env_ = @{}
+Get-Content versions.env | Where-Object { $_ -match '^\s*([A-Z_]+)=(.*)$' } | ForEach-Object {
+    $env_[$Matches[1]] = $Matches[2].Trim()
+}
 
 $cache = Join-Path $env:LOCALAPPDATA 'droidvm-gpu-local'
 New-Item -ItemType Directory -Force $cache | Out-Null
@@ -31,13 +36,25 @@ $n = if (Test-Path $counterFile) { [int](Get-Content $counterFile) + 1 } else { 
 Set-Content $counterFile $n
 $version = "20.15.100.$n"
 
-# ---- tools
+# ---- tools (all resolved on Windows, no WSL access)
 $inf2catDir = Join-Path $cache 'inf2cat'
 if (-not (Test-Path "$inf2catDir\Inf2Cat.exe")) {
-    $src = Join-Path $unc 'winsdk\.nuget\microsoft.windows.wdk.x64\c\bin'
-    $exe = Get-ChildItem $src -Recurse -Filter Inf2Cat.exe | Select-Object -First 1
-    if (-not $exe) { throw "Inf2Cat.exe not found under ${src} (run scripts/setup-winsdk.sh winsdk in WSL)" }
-    Copy-Item $exe.Directory.FullName $inf2catDir -Recurse
+    $kitExe = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter Inf2Cat.exe -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($kitExe) {
+        Copy-Item $kitExe.Directory.FullName $inf2catDir -Recurse
+    } else {
+        $v = $env_['NUGET_VER']
+        $tmpNuget = Join-Path $cache "wdk-nuget-$v"
+        $zipPath = Join-Path $cache "wdk-$v.zip"
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/$v/microsoft.windows.wdk.x64.$v.nupkg" -OutFile $zipPath
+        Expand-Archive $zipPath $tmpNuget -Force
+        Remove-Item $zipPath -Force
+        $exe = Get-ChildItem $tmpNuget -Recurse -Filter Inf2Cat.exe | Select-Object -First 1
+        if (-not $exe) { throw "Inf2Cat.exe not found in WDK NuGet $v" }
+        Copy-Item $exe.Directory.FullName $inf2catDir -Recurse
+        Remove-Item -Recurse -Force $tmpNuget
+    }
 }
 $inf2cat = Join-Path $inf2catDir 'Inf2Cat.exe'
 $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe |
@@ -67,23 +84,68 @@ $stage = Join-Path $root 'stage-local'; $drv = Join-Path $stage 'driver'; $media
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $drv | Out-Null
 
-if (-not $Repo) { $Repo = ((git remote get-url origin) -replace '^.*github\.com[:/]', '' -replace '\.git$', '').Trim() }
-$prevDir = Join-Path $cache 'prev'
-$prevTag = (gh release list -R $Repo -L 1 --json tagName -q '.[0].tagName').Trim()
-if (-not (Test-Path "$prevDir\$prevTag\driver")) {
-    Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force "$prevDir\$prevTag" | Out-Null
-    gh release download $prevTag -R $Repo -p DroidVM-GPU-driver.zip -D "$prevDir\$prevTag"
-    Expand-Archive "$prevDir\$prevTag\DroidVM-GPU-driver.zip" "$prevDir\$prevTag"
+# Check if we need to download the latest release for missing UMD DLLs
+$umdNames = @('dx11um_virtio', 'dx12um_virtio', 'vulkan_freedreno', 'droidvm_vulkan')
+$needPrev = ($umdNames | Where-Object { -not (Test-Path "$a64\$_.dll") }).Count -gt 0
+$prevTag = 'local'
+$prevDrv = $null
+if ($needPrev) {
+    if (-not $Repo) { $Repo = ((git remote get-url origin) -replace '^.*github\.com[:/]', '' -replace '\.git$', '').Trim() }
+    $prevDir = Join-Path $cache 'prev'
+    # Pick the newest driver release (skip host-* releases)
+    $releases = (gh release list -R $Repo -L 20 --json tagName | ConvertFrom-Json)
+    $prevTag = ($releases | Where-Object { $_.tagName -like 'build-*' } | Select-Object -First 1 -ExpandProperty tagName)
+    if (-not $prevTag) {
+        $prevTag = ($releases | Select-Object -First 1 -ExpandProperty tagName)
+    }
+    if (-not $prevTag) { throw "No releases found in $Repo" }
+    if (-not (Test-Path "$prevDir\$prevTag\driver")) {
+        Remove-Item -Recurse -Force $prevDir -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force "$prevDir\$prevTag" | Out-Null
+        gh release download $prevTag -R $Repo -p DroidVM-GPU-driver.zip -D "$prevDir\$prevTag"
+        Expand-Archive "$prevDir\$prevTag\DroidVM-GPU-driver.zip" "$prevDir\$prevTag"
+    }
+    $prevDrv = "$prevDir\$prevTag\driver"
 }
-foreach ($f in 'dx11um_virtio', 'dx12um_virtio', 'vulkan_freedreno', 'droidvm_vulkan') {
-    Copy-Item "$prevDir\$prevTag\driver\$f.dll" $drv
+
+# ---- Native ARM64 UMDs (local out\arm64 takes priority over release)
+foreach ($f in $umdNames) {
+    if (Test-Path "$a64\$f.dll") {
+        Copy-Item "$a64\$f.dll" (Join-Path $drv "$f.dll")
+    } elseif ($prevDrv -and ($f -in 'dx11um_virtio', 'dx12um_virtio') -and (Test-Path "$prevDrv\${f}_arm64.dll")) {
+        # Release already uses ARM64X forwarders: native ARM64 UMD is *_arm64.dll
+        Copy-Item "$prevDrv\${f}_arm64.dll" (Join-Path $drv "$f.dll")
+    } elseif ($prevDrv -and (Test-Path "$prevDrv\$f.dll")) {
+        Copy-Item "$prevDrv\$f.dll" (Join-Path $drv "$f.dll")
+    } else {
+        throw "missing UMD $f.dll in both $a64 and $prevDrv"
+    }
 }
 Copy-Item "$a64\virtio_wddm_rs.sys" $drv
 Copy-Item package\freedreno_icd.aarch64.json $drv
 
 $inf = Get-Content package\virtio_wddm_rs.inx -Raw
 $inf = $inf.Replace('%%BUILDDATE%%', (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy')).Replace('%%VERSION%%', $version)
+
+# ---- ARM64EC + ARM64X forwarders (local out\arm64ec takes priority; otherwise reuse from release)
+$ecSource = $null
+if (Test-Path "$ecLocal\dx11um_virtio_arm64x.dll") {
+    $ecSource = $ecLocal
+} elseif ($prevDrv -and (Test-Path "$prevDrv\dx11um_virtio_arm64ec.dll")) {
+    $ecStage = Join-Path $stage 'ec-from-prev'
+    New-Item -ItemType Directory -Force $ecStage | Out-Null
+    foreach ($f in $umdNames) {
+        Copy-Item "$prevDrv\${f}_arm64ec.dll" $ecStage
+    }
+    foreach ($f in 'dx11um_virtio', 'dx12um_virtio') {
+        Copy-Item "$prevDrv\$f.dll" (Join-Path $ecStage "${f}_arm64x.dll")
+    }
+    $ecSource = $ecStage
+}
+if ($ecSource -and (Test-Path 'package\bin-arm64ec.ps1')) {
+    $inf = & 'package\bin-arm64ec.ps1' -Inf $inf -Bin $ecSource -Driver $drv
+}
+
 [IO.File]::WriteAllText((Join-Path $drv 'virtio_wddm_rs.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
 
 Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
@@ -114,5 +176,9 @@ $items = @($drv, $cer, 'package\install.ps1', 'package\uninstall.ps1')
 if (Test-Path $media) { $items += $media }
 Compress-Archive -Path $items -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
-"$version  UMDs from $Repo $prevTag"
+if ($needPrev) {
+    "$version  UMDs from $Repo $prevTag"
+} else {
+    "$version  UMDs from local $Bin"
+}
 "$zip  $((Get-FileHash $zip).Hash.ToLower())"

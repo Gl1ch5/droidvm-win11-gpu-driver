@@ -112,18 +112,16 @@ VirtIO-GPU / VirtIO-Media（VPU）ドライバーの**非公式**自動ビルド
 ### GitHub Actions（CI）
 [`.github/workflows/build.yml`](.github/workflows/build.yml) が Linux ランナー（`llvm-mingw`、Rust nightly、Meson）でバイナリをビルドし、Windows ランナーでカタログ作成・署名・インストーラー生成（`Inf2Cat`、`signtool`、Inno Setup）を行います。`kmd_only=true` を指定すると KMD のみ再ビルド（約 2.5 分）し、UMD は最新リリースから再利用します。
 
-### ローカル KMD ビルド（WSL + Windows）
-KMD を手元で素早く検証する場合（WSL 上の Ubuntu 24.04 以上）：
-
-```bash
-# WSL 側
-scripts/local-kmd.sh [--fetch]   # out/arm64/virtio_wddm_rs.sys (+ virtio_media.sys) をビルド
-```
+### ローカルビルド（WSL + Windows）
+Windows 側の正本リポジトリ 1 つだけで KMD（またはフル）を素早くビルド・検証できます（WSL 上の Ubuntu 24.04 以上。WSL 内に別クローンは不要）：
 
 ```powershell
-# Windows 側（ローカルの永続テスト証明書で署名し、最新リリースの UMD とパック）
-scripts\pack-local.ps1           # dist-local\DroidVM-GPU-driver.zip を出力
+# Windows 側：正本から WSL の一時ディレクトリへコピーしてビルドし、成果物を out/ に回収後、
+# WSL の一時ディレクトリを削除してローカルテスト証明書で署名（dist-local\DroidVM-GPU-driver.zip）
+powershell -ExecutionPolicy Bypass -File scripts\local-build.ps1 -Target kmd -Pack
 ```
+
+`-Target` は `kmd`（既定）・`arm64`・`arm64ec`・`all` を指定できます。WinSDK と Cargo のキャッシュのみ WSL の `~/.cache/dvm` に分離されます（`-CleanCache` / `-CleanSdk` で初期化）。`scripts\pack-local.ps1` は `out\` の成果物から単体実行も可能です。
 
 ### Linux でのフルビルド
 ```bash

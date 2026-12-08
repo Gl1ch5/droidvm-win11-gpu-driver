@@ -145,18 +145,16 @@ Windows 11 25H2 ARM64**.
 (`Inf2Cat`, `signtool`, Inno Setup). Флаг `kmd_only=true` пересобирает только драйверы ядра
 (~2.5 мин), используя UMD из последнего релиза.
 
-### Локальная сборка KMD (WSL + Windows)
-Для быстрой итерации по KMD (Ubuntu 24.04+ в WSL):
-
-```bash
-# В WSL
-scripts/local-kmd.sh [--fetch]   # собирает out/arm64/virtio_wddm_rs.sys (+ virtio_media.sys)
-```
+### Локальная сборка (WSL + Windows)
+Для быстрой итерации по KMD (или полной сборки) из единой копии репозитория в Windows (Ubuntu 24.04+ в WSL; отдельный клон внутри WSL не нужен):
 
 ```powershell
-# В Windows (подпись локальным постоянным тестовым сертификатом + UMD из последнего релиза)
-scripts\pack-local.ps1           # создаёт dist-local\DroidVM-GPU-driver.zip
+# В Windows: копирует исходники во временный каталог WSL, собирает, возвращает артефакты
+# в out/, удаляет временный каталог WSL и подписывает dist-local\DroidVM-GPU-driver.zip
+powershell -ExecutionPolicy Bypass -File scripts\local-build.ps1 -Target kmd -Pack
 ```
+
+`-Target` принимает `kmd` (по умолчанию), `arm64`, `arm64ec` или `all`. Кэши WinSDK и Cargo хранятся в `~/.cache/dvm` в WSL (`-CleanCache` / `-CleanSdk` для сброса). `scripts\pack-local.ps1` также можно запускать отдельно по содержимому `out\`.
 
 ### Полная локальная сборка на Linux
 ```bash
