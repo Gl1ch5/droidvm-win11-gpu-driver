@@ -100,7 +100,9 @@ HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLim
 
 [Strings]
 diskId1 = "VirtIO GPU controller Installation Disk"
-VirtioGpu.DeviceDesc = "Qualcomm Adreno 829 (DroidVM, unofficial build)"
+; Generic on purpose: the KMD replaces it at start with the model the host reports
+; (e.g. "Qualcomm Adreno 840 (DroidVM, unofficial build)"), see patch 0008.
+VirtioGpu.DeviceDesc = "Qualcomm Adreno (DroidVM, unofficial build)"
 ManufacturerName = "anonymix007 / DroidVM (unofficial build)"
 
 SERVICE_DEMAND_START = 0x3

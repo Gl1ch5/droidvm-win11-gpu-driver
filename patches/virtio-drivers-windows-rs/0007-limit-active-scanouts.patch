@@ -1,0 +1,21 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index b6c9b96..c7e4a21 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1288,6 +1288,16 @@ impl Adapter {
+ 
+         let display_modes = chan.get_display_info()?;
+         crate::bringup::record("StartStage", 11);
++
++        // Windows' QueryDisplayConfig(QDC_ALL_PATHS) fails with ERROR_GEN_FAILURE when
++        // total source*target paths exceed 256 (16*16 + BasicDisplay = 257), which
++        // breaks the Windows Settings Display page ("Display -1", greyed-out controls).
++        let num_scanouts = (0..(num_scanouts as usize))
++            .filter(|&i| display_modes[i].enabled != 0)
++            .map(|i| i + 1)
++            .max()
++            .unwrap_or(1) as u8;
++        state.num_scanouts = num_scanouts;
+ 
+         let mut rects = [commands::Rect { width: 0, height: 0, x: 0, y: 0}; 16];
+         let mut flipq = [const { None }; 16];

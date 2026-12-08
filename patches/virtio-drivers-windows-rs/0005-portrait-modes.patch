@@ -1,0 +1,26 @@
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 189d259..3ff5081 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -1465,7 +1465,20 @@ impl VidPnOutput {
+                     }
+                 )
+             )
+-            .collect();
++            .collect::<Vec<MonitorMode>>();
++
++        // Extra common desktop (16:9) and phone portrait modes not present in crosvm's
++        // default EDID (e.g. 1920x1080 for external displays, 1216x2688 / 720x1600 for phones).
++        let mut modes = modes;
++        const EXTRA_MODES: [(u32, u32); 7] = [
++            (2560, 1440), (1920, 1080), (1280, 720),
++            (1216, 2688), (1080, 2400), (1080, 1920), (720, 1600),
++        ];
++        for (width, height) in EXTRA_MODES {
++            if !modes.iter().any(|m| m.width == width && m.height == height) {
++                modes.push(MonitorMode { width, height, refresh_rate });
++            }
++        }
+ 
+         let flipq = Arc::new(ArrayQueue::new(128));
+ 
