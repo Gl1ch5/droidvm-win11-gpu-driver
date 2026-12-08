@@ -5,3 +5,8 @@ stage/
 dist/
 bin/
 wdk-nuget/
+stage-local/
+dist-local/
+build-*.log
+__pycache__/
+*.pyc
