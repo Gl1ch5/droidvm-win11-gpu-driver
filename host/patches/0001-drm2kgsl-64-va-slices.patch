@@ -1,0 +1,60 @@
+diff --git a/src/drm/drm2kgsl/drm2kgsl_renderer.c b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+index 88ae0fb5..2bdd46c5 100644
+--- a/src/drm/drm2kgsl/drm2kgsl_renderer.c
++++ b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+@@ -373,12 +373,19 @@ static struct {
+  * its process gets, and a compositor maps every client's surfaces into its own.
+  * An iPadOS render server at 2048x2732 held 1.8 of a 2GB slice at an idle home
+  * screen, and the next BO its turnip made found no range: the device was lost.
+- * A guest runs 5-15 GPU contexts at once; 32 leaves room and doubles the slice. */
+-#define KGSL_VA_MAX_SLICES 64
+-#define KGSL_VA_SLICES     32
++ * A guest runs 5-15 GPU contexts at once; 32 leaves room and doubles the slice.
++ *
++ * A Windows 11 guest holds about 30 with only the desktop and a few apps open (dwm,
++ * the shell, Start, Search, Teams and its WebView2 hosts ...), so with 32 the next
++ * app's device creation failed.  64 is the default here: 64 x 3GB on the 192GB VBO
++ * of an 8 Elite Gen 5, each slice still above the 2GB the iPadOS render server
++ * outgrew.  DRM2KGSL_VA_SLICES=N asks for another count (at most
++ * KGSL_VA_MAX_SLICES; each slice is still kept >= KGSL_VA_SLICE_MIN). */
++#define KGSL_VA_MAX_SLICES 128
++#define KGSL_VA_SLICES     64
+ #define KGSL_VA_SLICE_MIN  (2ull << 30)
+ static pthread_mutex_t g_va_slices_lock = PTHREAD_MUTEX_INITIALIZER;
+-static uint64_t g_va_slices_used; /* bitmask; bit i = slice i in use */
++static uint64_t g_va_slices_used[KGSL_VA_MAX_SLICES / 64]; /* bit i = slice i in use */
+ static uint64_t g_va_slice_size;  /* per-context slice size (set at init) */
+ static unsigned g_va_nslices;     /* number of slices carved (<= KGSL_VA_MAX_SLICES) */
+ 
+@@ -875,9 +882,9 @@ kgsl_va_slice_claim(void)
+ 
+    pthread_mutex_lock(&g_va_slices_lock);
+    for (unsigned i = 0; i < g_va_nslices; i++) {
+-      if (!(g_va_slices_used & (1ull << i))) {
++      if (!(g_va_slices_used[i / 64] & (1ull << (i % 64)))) {
+          idx = i;
+-         g_va_slices_used |= 1ull << i;
++         g_va_slices_used[i / 64] |= 1ull << (i % 64);
+          break;
+       }
+    }
+@@ -893,7 +900,7 @@ kgsl_va_slice_release(struct kgsl_context *kctx)
+       return;
+ 
+    pthread_mutex_lock(&g_va_slices_lock);
+-   g_va_slices_used &= ~(1ull << kctx->va_slice_idx);
++   g_va_slices_used[kctx->va_slice_idx / 64] &= ~(1ull << (kctx->va_slice_idx % 64));
+    pthread_mutex_unlock(&g_va_slices_lock);
+    kctx->va_slice_idx = -1;
+ }
+@@ -3564,7 +3571,9 @@ drm2kgsl_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset)
+     * per-context VA budget rather than handing turnip a slice too small to
+     * allocate into. */
+    {
+-      unsigned want = KGSL_VA_SLICES;
++      uint64_t asked = KGSL_VA_SLICES;
++      kgsl_parse_u64_env("DRM2KGSL_VA_SLICES", &asked);
++      unsigned want = (unsigned)CLAMP(asked, 1, KGSL_VA_MAX_SLICES);
+       uint64_t slice = g_va_size / want;
+       if (slice < KGSL_VA_SLICE_MIN) {
+          slice = KGSL_VA_SLICE_MIN;

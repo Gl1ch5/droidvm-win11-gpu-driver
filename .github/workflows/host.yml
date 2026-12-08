@@ -1,12 +1,13 @@
 name: host-virglrenderer
 
-# Experimental: rebuild DroidVM's host libvirglrenderer.so (Droid-VM/virglrenderer@wingpu,
-# drm2kgsl + venus + vrend) for Android arm64 with the NDK, to replace
-# /data/data/cn.classfun.droidvm/usr/lib/libvirglrenderer.so on a rooted phone.
+# Experimental: rebuild DroidVM's host libvirglrenderer.so (drm2kgsl + venus + vrend) for
+# Android arm64 with the NDK, to replace /data/data/cn.classfun.droidvm/usr/lib/libvirglrenderer.so
+# on a rooted phone. The source is the Droid-VM/virglrenderer commit DroidVM's own copy is built
+# from (versions.env HOST_VIRGL_COMMIT) plus host/patches; host/build-host.sh does the build.
 on:
   push:
     branches: ['claude/**', main]
-    paths: ['host/**', '.github/workflows/host.yml', 'cross/android-arm64.ini']
+    paths: ['host/**', '.github/workflows/host.yml', 'cross/android-arm64.ini', 'versions.env']
   workflow_dispatch:
 
 permissions:
@@ -26,22 +27,11 @@ jobs:
           curl -sSLf --retry 5 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q ndk.zip && rm ndk.zip
           echo "$PWD/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
-      - name: Sources
-        run: |
-          mkdir -p hsrc && cd hsrc
-          git clone -q --depth 1 -b wingpu https://github.com/Droid-VM/virglrenderer vr
-          git clone -q --depth 1 -b 1.5.10 https://github.com/anholt/libepoxy
-          git clone -q --depth 1 -b libdrm-2.4.124 https://gitlab.freedesktop.org/mesa/drm.git libdrm
-          for p in "$GITHUB_WORKSPACE"/host/patches/*.patch; do git -C vr apply "$p"; done
-          echo "VR_REV=$(git -C vr rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
-      - name: libepoxy (static)
-        run: |
-          cd hsrc/libepoxy
-          meson setup build --cross-file "$GITHUB_WORKSPACE/cross/android-arm64.ini" --default-library=static \
-            -Dglx=no -Dx11=false -Degl=yes -Dtests=false -Ddocs=false --buildtype=release -Db_staticpic=true
-          ninja -C build
       - name: libvirglrenderer.so
-        run: host/build-virglrenderer.sh hsrc/vr hsrc/libepoxy/build hsrc/libdrm out
+        run: |
+          host/build-host.sh hsrc out
+          echo "VR_REV=$(git -C hsrc/vr rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+          echo "VR_PATCHES=$(cd host/patches && echo *.patch)" >> "$GITHUB_ENV"
       - name: Package
         run: |
           cp host/install-virgl.sh host/restore-virgl.sh out/
@@ -54,7 +44,8 @@ jobs:
           prerelease: true
           body: |
             Экспериментальная хостовая библиотека для DroidVM (замена через root).
-            Собрана из Droid-VM/virglrenderer@wingpu ${{ env.VR_REV }} (NDK r27c, android31, arm64).
+            Собрана из Droid-VM/virglrenderer ${{ env.VR_REV }} (из этого коммита собрана библиотека
+            самого DroidVM, см. versions.env) + host/patches: ${{ env.VR_PATCHES }} (NDK r27c, android31, arm64).
             Установка/откат: см. install-virgl.sh / restore-virgl.sh (Termux + su).
           files: |
             out/libvirglrenderer.so
