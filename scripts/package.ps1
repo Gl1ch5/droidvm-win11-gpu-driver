@@ -24,7 +24,7 @@ Copy-Item package\freedreno_icd.aarch64.json (Join-Path $drv 'qcvulkan_icd.aarch
 # ---- INF
 $inf = Get-Content package\virtio_wddm_rs.inx -Raw
 $inf = $inf.Replace('%%BUILDDATE%%', '01/15/2026')
-$inf = $inf.Replace('%%VERSION%%', "24.19.82.$run")
+$inf = $inf.Replace('%%VERSION%%', "20.15.82.$run")
 foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object Name -ne 'bin-arm64') {
     # Optional ARM64EC / x86 user-mode drivers (later stages).
     $hook = Join-Path package "$($extra.Name).ps1"
