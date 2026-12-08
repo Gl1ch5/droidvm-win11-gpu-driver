@@ -4,7 +4,7 @@
 
 **Неофициальная** автоматическая сборка драйверов VirtIO-GPU и VirtIO-Media (VPU)
 для **Windows 11 ARM64** в виртуальной машине [DroidVM](https://github.com/Droid-VM)
-(проверялась на Snapdragon 8 Elite Gen 5 / Adreno 829).
+(проверялась на Snapdragon 8 Elite Gen 5 / Adreno 840).
 
 > ⚠️ Это **не** официальный релиз. Драйверы написали **anonymix007** и
 > **команда DroidVM**; этот репозиторий собирает их открытый исходный код с
@@ -16,16 +16,16 @@
 
 ## Состояние (8 декабря 2026)
 
-Проверено на **DroidVM 0.0.6.r568 (dev), Snapdragon 8 Elite Gen 5 / Adreno 829,
+Проверено на **DroidVM 0.0.6.r568 (dev), Snapdragon 8 Elite Gen 5 / Adreno 840,
 Windows 11 25H2 ARM64**.
 
-![Диспетчер задач и Minecraft 26.3 на Qualcomm Adreno 829 (DroidVM) в Windows 11 ARM64](docs/img/task-manager-mcje-adreno829.png)
+![Диспетчер задач и Minecraft 26.3 на Qualcomm Adreno 840 (DroidVM) в Windows 11 ARM64](docs/img/task-manager-mcje-adreno840.png)
 
-*Windows 11 ARM64 под DroidVM: Диспетчер задач (Qualcomm Adreno 829) и Minecraft 26.3 на нативном ARM64 Vulkan 1.4 (Turnip) при 117 fps.*
+*Windows 11 ARM64 под DroidVM: Диспетчер задач (Qualcomm Adreno 840) и Minecraft 26.3 на нативном ARM64 Vulkan 1.4 (Turnip) при 117 fps.*
 
 ### Работает (проверено на устройстве)
 - **Аппаратно ускоренный рабочий стол**: `dwm.exe` рисует через D3D11 → DXVK →
-  Vulkan (Turnip) → Adreno 829. Прежние артефакты теней и шрифтов на A8xx исправлены.
+  Vulkan (Turnip) → Adreno 840. Прежние артефакты теней и шрифтов на A8xx исправлены.
 - **DirectX 10 / 11**: аппаратное ускорение в D3D11-приложениях и браузерах (Chrome / Edge).
 - **Нативный ARM64 Vulkan 1.4 (Turnip)**: работает напрямую через `vulkan_freedreno.dll`
   (проверено в Minecraft 26.3 на ARM64 OpenJDK 25 + RenderPearl Vulkan с дальностью 32 чанка).

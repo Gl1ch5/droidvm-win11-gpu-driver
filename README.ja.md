@@ -4,7 +4,7 @@
 
 [DroidVM](https://github.com/Droid-VM) 上で動作する **Windows 11 ARM64** 向けの、
 VirtIO-GPU / VirtIO-Media（VPU）ドライバーの**非公式**自動ビルドです
-（Snapdragon 8 Elite Gen 5 / Adreno 829 で検証）。
+（Snapdragon 8 Elite Gen 5 / Adreno 840 で検証）。
 
 > ⚠️ これは**非公式**ビルドです。ドライバー本体は **anonymix007** および
 > **DroidVM チーム**によって開発されています。このリポジトリはそのオープンソースコードに
@@ -16,14 +16,14 @@ VirtIO-GPU / VirtIO-Media（VPU）ドライバーの**非公式**自動ビルド
 
 ## 現在の状況（2026-12-08 時点）
 
-**DroidVM 0.0.6.r568 (dev) / Snapdragon 8 Elite Gen 5 (Adreno 829) / Windows 11 25H2 ARM64** で検証済みです。
+**DroidVM 0.0.6.r568 (dev) / Snapdragon 8 Elite Gen 5 (Adreno 840) / Windows 11 25H2 ARM64** で検証済みです。
 
-![タスクマネージャーと Minecraft 26.3: Windows 11 ARM64 (DroidVM) 上の Qualcomm Adreno 829](docs/img/task-manager-mcje-adreno829.png)
+![タスクマネージャーと Minecraft 26.3: Windows 11 ARM64 (DroidVM) 上の Qualcomm Adreno 840](docs/img/task-manager-mcje-adreno840.png)
 
-*DroidVM 上の Windows 11 ARM64：タスクマネージャー（Qualcomm Adreno 829）と、ネイティブ ARM64 Vulkan 1.4（Turnip）で 117 fps 動作中の Minecraft 26.3。*
+*DroidVM 上の Windows 11 ARM64：タスクマネージャー（Qualcomm Adreno 840）と、ネイティブ ARM64 Vulkan 1.4（Turnip）で 117 fps 動作中の Minecraft 26.3。*
 
 ### 動作確認済み
-- **ハードウェアアクセラレーションデスクトップ**：`dwm.exe` が D3D11 → DXVK → Vulkan（Turnip）→ Adreno 829 で描画。以前あった A8xx 系の影・文字崩れは修正済みです。
+- **ハードウェアアクセラレーションデスクトップ**：`dwm.exe` が D3D11 → DXVK → Vulkan（Turnip）→ Adreno 840 で描画。以前あった A8xx 系の影・文字崩れは修正済みです。
 - **DirectX 10 / 11**：D3D11 アプリやブラウザ（Chrome / Edge）が GPU で動作します。
 - **ネイティブ ARM64 Vulkan 1.4（Turnip）**：`vulkan_freedreno.dll` 経由で直接動作します（ARM64 OpenJDK 25 + Minecraft 26.3 の RenderPearl Vulkan で 32 チャンク描画を確認済み）。
 - **ハードウェア動画デコード（`virtio_media.sys`）**：Droid-VM の `wip/winvpu` ブランチからビルド（デコード専用、エンコーダー MFT は除外）。MediaCodec および Qualcomm `msm_vidc`（直接方式、ホスト側に `msm_prime=Y` 対応 `udmabuf` が必要）に対応。VP9 の alt-ref フレーム不具合を修正済みで、4K VP9 / AV1 を低ドロップで再生できます（ゼロコピー取得のためユーザー環境変数 `VIRTIO_WDDM_OWNED=all` を推奨）。

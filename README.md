@@ -4,7 +4,7 @@
 
 An **unofficial** automated build of the VirtIO-GPU & VirtIO-Media display/VPU
 drivers for **Windows 11 ARM64** running in the [DroidVM](https://github.com/Droid-VM)
-virtual machine (tested on Snapdragon 8 Elite Gen 5 / Adreno 829).
+virtual machine (tested on Snapdragon 8 Elite Gen 5 / Adreno 840).
 
 > ⚠️ This is **not** an official release. The drivers were written by **anonymix007**
 > and the **DroidVM team**; this repository builds their open-source code with
@@ -17,16 +17,16 @@ virtual machine (tested on Snapdragon 8 Elite Gen 5 / Adreno 829).
 
 ## Status (December 8, 2026)
 
-Tested on **DroidVM 0.0.6.r568 (dev) on Snapdragon 8 Elite Gen 5 / Adreno 829,
+Tested on **DroidVM 0.0.6.r568 (dev) on Snapdragon 8 Elite Gen 5 / Adreno 840,
 Windows 11 25H2 ARM64**.
 
-![Task Manager and Minecraft 26.3 on Qualcomm Adreno 829 (DroidVM) in Windows 11 ARM64](docs/img/task-manager-mcje-adreno829.png)
+![Task Manager and Minecraft 26.3 on Qualcomm Adreno 840 (DroidVM) in Windows 11 ARM64](docs/img/task-manager-mcje-adreno840.png)
 
-*Windows 11 ARM64 under DroidVM: Task Manager (Qualcomm Adreno 829) alongside Minecraft 26.3 running on native ARM64 Vulkan 1.4 (Turnip) at 117 fps.*
+*Windows 11 ARM64 under DroidVM: Task Manager (Qualcomm Adreno 840) alongside Minecraft 26.3 running on native ARM64 Vulkan 1.4 (Turnip) at 117 fps.*
 
 ### Works (verified on device)
 - **Hardware-accelerated desktop**: `dwm.exe` renders via D3D11 → DXVK → Vulkan
-  (Turnip) → Adreno 829. Earlier A8xx UI shadow/font corruption is fixed.
+  (Turnip) → Adreno 840. Earlier A8xx UI shadow/font corruption is fixed.
 - **DirectX 10 / 11**: hardware-accelerated D3D11 apps and browsers (Chrome / Edge).
 - **Native ARM64 Vulkan 1.4 (Turnip)**: works directly via `vulkan_freedreno.dll`
   (verified with Minecraft 26.3 on ARM64 OpenJDK 25 + RenderPearl Vulkan at 32 chunks).
