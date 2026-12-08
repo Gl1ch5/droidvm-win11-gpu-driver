@@ -24,7 +24,7 @@ Copy-Item package\freedreno_icd.aarch64.json (Join-Path $drv 'qcvulkan_icd.aarch
 # ---- INF
 $inf = Get-Content package\virtio_wddm_rs.inx -Raw
 $inf = $inf.Replace('%%BUILDDATE%%', '01/15/2026')
-$inf = $inf.Replace('%%VERSION%%', "31.0.82.$run")
+$inf = $inf.Replace('%%VERSION%%', "24.19.82.$run")
 foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object Name -ne 'bin-arm64') {
     # Optional ARM64EC / x86 user-mode drivers (later stages).
     $hook = Join-Path package "$($extra.Name).ps1"
@@ -168,7 +168,7 @@ if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
         if ($o -ne '' -or ($mClean.Count -gt 0 -and $mClean[$mClean.Count - 1] -ne '')) { $mClean.Add($o) }
     }
     $mTxt = (($mClean -join "`r`n") + "`r`n").Replace('VirtioMedia', 'QcVenus').Replace('virtio_media', 'qcvenus8650')
-    $mTxt = [regex]::Replace($mTxt, '(?mi)^(\s*DriverVer\s*=\s*)[^\r\n]*', "`${1}11/18/2025,31.0.82.$run")
+    $mTxt = [regex]::Replace($mTxt, '(?mi)^(\s*DriverVer\s*=\s*)[^\r\n]*', "`${1}11/18/2025,2.6.4120.$run")
     if ($mTxt -match '(?i)(virtio|droidvm|anonymix|wingpu|drvm0001|github\.com)') {
         throw "qcvenus8650.inf leaked virtualization token: $($Matches[0])"
     }
