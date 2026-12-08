@@ -49,7 +49,7 @@ if ($env:SIGN_PFX_BASE64) {
     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx, $pw)
 } else {
     $cert = New-SelfSignedCertificate -Subject $subject -Type CodeSigningCert -KeyUsage DigitalSignature `
-        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5) `
+        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotBefore (Get-Date).AddDays(-7) -NotAfter (Get-Date).AddYears(5) `
         -CertStoreLocation Cert:\CurrentUser\My
     Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
 }
