@@ -29,6 +29,23 @@ if [ -n "${KMD_ONLY:-}" ]; then
   cat "$SRC/REVISIONS.md"
   exit 0
 fi
+if [ -n "${D3D11_ONLY:-}" ]; then
+  clone "https://github.com/Droid-VM/virtio-d3d11" virtio-d3d11 "$DROIDVM_BRANCH"
+  for p in "$ROOT"/patches/virtio-d3d11/*.patch; do
+    [ -f "$p" ] || continue
+    if git -C virtio-d3d11 apply --check "$p" 2>/dev/null; then git -C virtio-d3d11 apply "$p"
+    elif git -C virtio-d3d11 apply --reverse --check "$p" 2>/dev/null; then :
+    else echo "ERROR: patch $p does not apply"; exit 1; fi
+  done
+  if [ ! -f virtio-d3d11/thirdparty/dxvk/meson.build ]; then
+    rm -rf virtio-d3d11/thirdparty/dxvk
+    git clone -q -b "$DROIDVM_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
+    git -C virtio-d3d11/thirdparty/dxvk submodule update -q --init --recursive --depth 1
+  fi
+  echo "- virtio-d3d11: $(git -C virtio-d3d11 remote get-url origin) @ $(git -C virtio-d3d11 rev-parse --short=12 HEAD)" > "$SRC/REVISIONS.md"
+  cat "$SRC/REVISIONS.md"
+  exit 0
+fi
 for r in virtio-drivers-windows-rs virtio-d3d11 virtio-d3d12 vkd3d-proton mesa; do
   clone "https://github.com/Droid-VM/$r" "$r" "$DROIDVM_BRANCH"
 done

@@ -5,7 +5,7 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\local-build.ps1 [-Target kmd|arm64|arm64ec|all] [-Pack] [-CleanCache] [-CleanSdk]
 param(
-    [ValidateSet('kmd', 'arm64', 'arm64ec', 'all')]
+    [ValidateSet('kmd', 'd3d11', 'arm64', 'arm64ec', 'all')]
     [string]$Target = 'kmd',
     [string]$Distro = 'Ubuntu-26.04',
     [switch]$Pack,

@@ -35,7 +35,7 @@ ddk_headers() { # dir
 }
 
 # ---------------------------------------------------------------- KMD
-if [ "$ARCH" = arm64 ]; then
+if [ "$ARCH" = arm64 ] && [ -z "${D3D11_ONLY:-}" ]; then
   step "kernel driver (Rust)"
   K=$SRC/virtio-drivers-windows-rs
   cp "$WINSDK/ewdk.env" "$K/ewdk.env"
@@ -80,6 +80,7 @@ LTO=-flto; [ "$ARCH" = x86 ] && LTO=
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
 endstep
+if [ -n "${D3D11_ONLY:-}" ]; then ls -la "$OUT"; exit 0; fi
 
 # ---------------------------------------------------------------- D3D12
 step "vkd3d-proton (UMD static libs)"
