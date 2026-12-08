@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build Droid-VM virglrenderer (wingpu, drm2kgsl + venus + vrend) as an Android
+# Build Droid-VM virglrenderer (drm2kgsl + venus + vrend) as an Android
 # arm64 libvirglrenderer.so with the NDK, mirroring its Android.bp.
+# host/build-host.sh fetches the pinned sources and calls this.
 # usage: build-virglrenderer.sh VIRGL_SRC EPOXY_BUILD_DIR LIBDRM_SRC OUT
 set -euo pipefail
 VR=$(realpath "$1"); EPOXY=$(realpath "$2"); DRM=$(realpath "$3"); OUT=$(realpath -m "$4")
