@@ -71,7 +71,7 @@ ddk_headers "$D11/include/winddk" >/dev/null
 # UMDs use their own uapi header (include/virtio_wddm_uapi.h). The KMD parses
 # the newer ReuseBlob/Primary allocation extensions by private-data size
 # (+12/+32 bytes, adapter.rs), so the two headers are intentionally not synced.
-LTO=-flto; [ "$ARCH" = x86 ] && LTO=
+LTO=-flto; [ "$ARCH" != arm64 ] && LTO=
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
 endstep
@@ -106,6 +106,83 @@ cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
   -Dc_args="-I$WDDM_INC" -Dcpp_args="-I$WDDM_INC" \
   -Ddefault_library=static "-Dc_link_args=['-static','-lwinpthread']" "-Dcpp_link_args=['-static','-lwinpthread']"
 ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll
+if [ "$ARCH" = arm64ec ]; then
+  # On llvm-mingw ARM64EC, __attribute__((weak)) in generated *_entrypoints.* emits
+  # .weak.<sym>.default = 0 which overrides ARM64EC's anti-dependency alias to #<sym>,
+  # zeroing out implemented Vulkan entrypoints (including A6XX/A7XX/A8XX templates).
+  # Strip weak attributes, recompile the 4 entrypoint objects, and provide = 0 stubs
+  # only for genuinely unimplemented optional entrypoints.
+  python3 - "$MB" <<'PY'
+import glob, json, os, re, shlex, subprocess, sys
+mb = sys.argv[1]
+os.chdir(mb)
+ep_srcs = [
+    "src/freedreno/vulkan/tu_entrypoints.cc",
+    "src/vulkan/runtime/vk_common_entrypoints.c",
+    "src/vulkan/runtime/vk_cmd_enqueue_entrypoints.c",
+    "src/vulkan/wsi/wsi_common_entrypoints.c",
+]
+for p in ep_srcs:
+    if os.path.exists(p):
+        s = open(p).read()
+        s = s.replace("#define VK_ENTRY_USE_WEAK 1", "#undef VK_ENTRY_USE_WEAK")
+        s = re.sub(r'__attribute__\s*\(\(\s*weak\s*\)\)', '', s)
+        open(p, "w").write(s)
+
+cc_db = json.load(open("compile_commands.json"))
+targets = tuple(os.path.basename(p) + ".obj" for p in ep_srcs)
+for e in cc_db:
+    if any(e["output"].endswith(t) for t in targets):
+        subprocess.check_call(e["command"], shell=True)
+
+subprocess.call(["ninja", "src/vulkan/runtime/libvulkan_runtime.a",
+                 "src/vulkan/runtime/libvulkan_lite_runtime.a",
+                 "src/vulkan/wsi/libvulkan_wsi.a"])
+
+cmds = subprocess.check_output(
+    ["ninja", "-t", "commands", "src/freedreno/vulkan/libvulkan_freedreno.dll"], text=True
+).splitlines()
+link_cmd = cmds[-1]
+tokens = shlex.split(link_cmd)
+inputs = [t for t in tokens if (t.endswith(".obj") or t.endswith(".a")) and not t.startswith("-")]
+ep_objs = [t for t in glob.glob("src/freedreno/vulkan/*.dll.p/*entrypoints*.obj") +
+           glob.glob("src/vulkan/runtime/*.a.p/*entrypoints*.obj") +
+           glob.glob("src/vulkan/wsi/*.a.p/*entrypoints*.obj")]
+
+defined = set()
+out = subprocess.check_output(["llvm-nm", "--defined-only"] + inputs, text=True, stderr=subprocess.DEVNULL)
+for line in out.splitlines():
+    parts = line.split()
+    if len(parts) >= 3:
+        sym = parts[-1]
+        defined.add(sym)
+        if sym.startswith("#"):
+            defined.add(sym[1:])
+
+missing = set()
+for ep in ep_objs:
+    out = subprocess.check_output(["llvm-nm", "--undefined-only", ep], text=True)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            sym = parts[-1]
+            base = sym[1:] if sym.startswith("#") else sym
+            if sym not in defined and base not in defined:
+                if ("tu_" in base) or base.startswith(("vk_common_", "vk_cmd_enqueue_", "wsi_")):
+                    missing.add(sym)
+
+with open("src/freedreno/vulkan/tu_arm64ec_stubs.s", "w") as f:
+    for sym in sorted(missing):
+        f.write(f'.globl "{sym}"\n"{sym}" = 0\n')
+subprocess.check_call(["arm64ec-w64-mingw32-clang", "-c",
+                       "src/freedreno/vulkan/tu_arm64ec_stubs.s",
+                       "-o", "src/freedreno/vulkan/tu_arm64ec_stubs.obj"])
+anchor = "src/freedreno/vulkan/libvulkan_freedreno.dll.p/meson-generated_.._tu_entrypoints.cc.obj"
+idx = link_cmd.find(anchor)
+assert idx != -1
+subprocess.check_call(link_cmd[:idx] + "src/freedreno/vulkan/tu_arm64ec_stubs.obj " + link_cmd[idx:], shell=True)
+PY
+fi
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"
 $PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll"
 endstep
@@ -132,6 +209,27 @@ if [ "$ARCH" != arm64 ]; then
   for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan; do
     mv "$OUT/$f.dll" "$OUT/${f}_$TAG.dll"
   done
+fi
+if [ "$ARCH" = arm64ec ]; then
+  step "ARM64X pure forwarder DLLs (dx11um_virtio, dx12um_virtio)"
+  SYSROOT=$(aarch64-w64-mingw32-clang -print-resource-dir | sed 's#/lib/clang/.*##')
+  FWDTMP=$(mktemp -d)
+  echo '' > "$FWDTMP/empty.c"
+  aarch64-w64-mingw32-clang -c "$FWDTMP/empty.c" -o "$FWDTMP/empty_arm64.obj"
+  arm64ec-w64-mingw32-clang -c "$FWDTMP/empty.c" -o "$FWDTMP/empty_arm64ec.obj"
+  for pair in "dx11um_virtio:OpenAdapter10_2" "dx12um_virtio:OpenAdapter12"; do
+    name=${pair%%:*}; sym=${pair#*:}
+    printf 'EXPORTS\n    %s = %s_arm64.%s\n'   "$sym" "$name" "$sym" > "$FWDTMP/native.def"
+    printf 'EXPORTS\n    %s = %s_arm64ec.%s\n' "$sym" "$name" "$sym" > "$FWDTMP/ec.def"
+    lld-link /machine:arm64x /dll /noentry \
+      /def:"$FWDTMP/ec.def" /defarm64native:"$FWDTMP/native.def" \
+      "$FWDTMP/empty_arm64.obj" "$FWDTMP/empty_arm64ec.obj" \
+      "$SYSROOT/aarch64-w64-mingw32/lib/libmingwex.a" \
+      /out:"$OUT/${name}_arm64x.dll"
+    rm -f "$OUT/${name}_arm64x.lib" "$OUT/${name}_arm64x.exp"
+  done
+  rm -rf "$FWDTMP"
+  endstep
 fi
 rm -rf "$OUT/wddm-inc"
 # Every shipped DLL may only import Windows system DLLs: the driver store has no

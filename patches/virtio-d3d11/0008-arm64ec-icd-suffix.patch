@@ -1,0 +1,28 @@
+diff --git a/vk_bootstrap.c b/vk_bootstrap.c
+index 3daf36a..52378c3 100644
+--- a/vk_bootstrap.c
++++ b/vk_bootstrap.c
+@@ -175,15 +175,20 @@ static HRESULT get_drm_context_type(HANDLE hRTAdapter, HANDLE hRTDevice, const D
+ static HMODULE load_icd(const wchar_t *icd_name) {
+     wchar_t umd_path[MAX_PATH];
+     HMODULE umd_module = NULL;
++#if defined(__i386__) || defined(_M_ARM64EC) || defined(__arm64ec__)
+ #if defined(__i386__)
+-    /* The signed package contains both 64-bit and WoW dependencies. */
++    static const wchar_t arch_suffix[] = L"_x86.dll";
++#else
++    static const wchar_t arch_suffix[] = L"_arm64ec.dll";
++#endif
++    /* The signed package contains both 64-bit and WoW/ARM64EC dependencies. */
+     wchar_t wow_name[MAX_PATH];
+     const wchar_t *suffix = wcsrchr(icd_name, L'.');
+     if (!suffix || wcscmp(suffix, L".dll") != 0) return NULL;
+     size_t stem = suffix - icd_name;
+-    if (stem + ARRAYSIZE(L"_x86.dll") > ARRAYSIZE(wow_name)) return NULL;
++    if (stem + ARRAYSIZE(arch_suffix) > ARRAYSIZE(wow_name)) return NULL;
+     wmemcpy(wow_name, icd_name, stem);
+-    wcscpy(wow_name + stem, L"_x86.dll");
++    wcscpy(wow_name + stem, arch_suffix);
+     icd_name = wow_name;
+ #endif
+ 
