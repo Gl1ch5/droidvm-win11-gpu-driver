@@ -30,7 +30,12 @@ foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object N
     $hook = Join-Path package "$($extra.Name).ps1"
     if (Test-Path $hook) { $inf = & $hook -Inf $inf -Bin $extra.FullName -Driver $drv }
 }
-[IO.File]::WriteAllText((Join-Path $drv 'qcdx8650.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
+$inf = ($inf -replace '(?m)^\s*;@EXTRA_[A-Z_]+@\r?\n?', '')
+$inf = $inf.Replace("`r`n", "`n").Replace("`n", "`r`n")
+if ($inf -match '(?i)(virtio|droidvm|anonymix|wingpu|drvm0001|github\.com)') {
+    throw "qcdx8650.inf leaked virtualization token: $($Matches[0])"
+}
+[IO.File]::WriteAllText((Join-Path $drv 'qcdx8650.inf'), $inf, [Text.Encoding]::ASCII)
 
 # ---- tools: Inf2Cat from the WDK NuGet, signtool from the installed SDK
 $nuget = Join-Path $root 'wdk-nuget'
@@ -147,7 +152,26 @@ $mediaInf = Join-Path $a64 'virtio_media.inf'
 if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
     New-Item -ItemType Directory -Force $media | Out-Null
     Copy-Item $mediaSys (Join-Path $media 'qcvenus8650.sys')
-    Copy-Item $mediaInf (Join-Path $media 'qcvenus8650.inf')
+    # Sanitize qcvenus8650.inf: strip comments/URLs and rebrand VirtioMedia_* tokens
+    $mLines = Get-Content -LiteralPath $mediaInf
+    $mClean = New-Object System.Collections.Generic.List[string]
+    $mClean.Add('; Copyright (c) 2024-2026 Qualcomm Technologies, Inc.')
+    $mClean.Add('; All rights reserved.')
+    $mClean.Add('')
+    foreach ($ln in $mLines) {
+        $inQ = $false; $cut = -1
+        for ($ci = 0; $ci -lt $ln.Length; $ci++) {
+            if ($ln[$ci] -eq '"') { $inQ = -not $inQ }
+            elseif (-not $inQ -and $ln[$ci] -eq ';') { $cut = $ci; break }
+        }
+        $o = if ($cut -ge 0) { $ln.Substring(0, $cut).TrimEnd() } else { $ln.TrimEnd() }
+        if ($o -ne '' -or ($mClean.Count -gt 0 -and $mClean[$mClean.Count - 1] -ne '')) { $mClean.Add($o) }
+    }
+    $mTxt = (($mClean -join "`r`n") + "`r`n").Replace('VirtioMedia', 'QcVenus').Replace('virtio_media', 'qcvenus8650')
+    if ($mTxt -match '(?i)(virtio|droidvm|anonymix|wingpu|drvm0001|github\.com)') {
+        throw "qcvenus8650.inf leaked virtualization token: $($Matches[0])"
+    }
+    [IO.File]::WriteAllText((Join-Path $media 'qcvenus8650.inf'), $mTxt, [Text.Encoding]::ASCII)
     foreach ($f in @('mft_h264_encoder_arm64.dll', 'mft_hevc_encoder_arm64.dll')) {
         $p = Join-Path $a64 $f
         if (-not (Test-Path $p)) { throw "Missing ARM64 MFT: $p" }
