@@ -88,6 +88,12 @@ HKR,, OpenGLVersion,               %REG_DWORD%,    0x00001000
 HKR,, VulkanDriverName,            %REG_SZ%,       %13%\qcvulkan_icd.aarch64.json
 HKR,, D3D12Enable,                 %REG_DWORD%,    1
 HKR,, D3D12FeatureLevelOverride,   %REG_DWORD%,    0
+HKR,, HardwareInformation.AdapterString, %REG_SZ%,    "Qualcomm(R) Adreno(TM) X1-45 GPU"
+HKR,, HardwareInformation.ChipType,      %REG_SZ%,    "Qualcomm(R) Adreno(TM) X1-45 GPU"
+HKR,, HardwareInformation.DacType,       %REG_SZ%,    "Internal"
+HKR,, HardwareInformation.BiosString,    %REG_SZ%,    "QCOM_X1P_GOP_24.08"
+HKR,, HardwareInformation.MemorySize,    %REG_DWORD%, 0x80000000
+HKR,, HardwareInformation.qwMemorySize,  %REG_QWORD%, 0x0000000080000000
 ;@EXTRA_REG@
 
 [QcAdreno_PCI_MSIX]
@@ -109,3 +115,4 @@ REG_SZ        = 0x00000000
 REG_MULTI_SZ  = 0x00010000
 REG_EXPAND_SZ = 0x00020000
 REG_DWORD     = 0x00010001
+REG_QWORD     = 0x000B0001

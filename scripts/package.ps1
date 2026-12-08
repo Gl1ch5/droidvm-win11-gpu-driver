@@ -23,8 +23,8 @@ Copy-Item package\freedreno_icd.aarch64.json (Join-Path $drv 'qcvulkan_icd.aarch
 
 # ---- INF
 $inf = Get-Content package\virtio_wddm_rs.inx -Raw
-$inf = $inf.Replace('%%BUILDDATE%%', (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy'))
-$inf = $inf.Replace('%%VERSION%%', "20.15.1.$run")
+$inf = $inf.Replace('%%BUILDDATE%%', '01/15/2026')
+$inf = $inf.Replace('%%VERSION%%', "31.0.82.$run")
 foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object Name -ne 'bin-arm64') {
     # Optional ARM64EC / x86 user-mode drivers (later stages).
     $hook = Join-Path package "$($extra.Name).ps1"
@@ -58,7 +58,7 @@ if ($env:SIGN_PFX_BASE64) {
     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx, $pw)
 } else {
     $cert = New-SelfSignedCertificate -Subject $subject -Type CodeSigningCert -KeyUsage DigitalSignature `
-        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotBefore (Get-Date).AddDays(-7) -NotAfter (Get-Date).AddYears(5) `
+        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotBefore (Get-Date "2024-06-15") -NotAfter (Get-Date "2034-06-15") `
         -CertStoreLocation Cert:\CurrentUser\My
     Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
 }
@@ -168,6 +168,7 @@ if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
         if ($o -ne '' -or ($mClean.Count -gt 0 -and $mClean[$mClean.Count - 1] -ne '')) { $mClean.Add($o) }
     }
     $mTxt = (($mClean -join "`r`n") + "`r`n").Replace('VirtioMedia', 'QcVenus').Replace('virtio_media', 'qcvenus8650')
+    $mTxt = [regex]::Replace($mTxt, '(?mi)^(\s*DriverVer\s*=\s*)[^\r\n]*', "`${1}11/18/2025,31.0.82.$run")
     if ($mTxt -match '(?i)(virtio|droidvm|anonymix|wingpu|drvm0001|github\.com)') {
         throw "qcvenus8650.inf leaked virtualization token: $($Matches[0])"
     }
