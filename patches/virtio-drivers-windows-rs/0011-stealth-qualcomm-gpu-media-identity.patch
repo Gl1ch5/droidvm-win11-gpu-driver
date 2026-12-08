@@ -31,7 +31,7 @@ index 2f18aaa..60bde98 100644
 -const VIRTIO_PCI_VENDOR_ID: u16 = 0x1AF4;
 -const VIRTIO_PCI_MEDIA_DEVICE_ID: u16 = 0x1070;
 +const VIRTIO_PCI_VENDOR_ID: u16 = 0x17CB;
-+const VIRTIO_PCI_MEDIA_DEVICE_ID: u16 = 0x8670;
++const VIRTIO_PCI_MEDIA_DEVICE_ID: u16 = 0x0602;
  
  const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
  /// DEVPKEY_Device_FriendlyName -{a45c254e-df1c-4efd-8020-67d146a850e0}, 14.
@@ -51,7 +51,7 @@ index 2f18aaa..60bde98 100644
      }
  
 -    if ascii_starts_with(&buf[..n], b"PCI\\VEN_1AF4&DEV_1070") {
-+    if ascii_starts_with(&buf[..n], b"PCI\\VEN_17CB&DEV_8670") {
++    if ascii_starts_with(&buf[..n], b"PCI\\VEN_17CB&DEV_0602") {
          set_friendly_name(device);
          // The interface GUID is the documented discovery mechanism; the
          // per-card symbolic link is created in PrepareHardware, once the
@@ -89,9 +89,9 @@ index c96eecc..13dddb1 100644
 -%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_1AF4&DEV_1070&SUBSYS_10701AF4&REV_01
 -%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_1AF4&DEV_1070&SUBSYS_10701AF4
 -%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_1AF4&DEV_1070
-+%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_8670&SUBSYS_867017CB&REV_01
-+%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_8670&SUBSYS_867017CB
-+%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_8670
++%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_0602&SUBSYS_060217AA&REV_01
++%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_0602&SUBSYS_060217AA
++%VirtioMedia.DeviceDesc% = VirtioMedia_Device, PCI\VEN_17CB&DEV_0602
  ; The media_host pool. DRVM0001 is shared by all pools; the driver checks the
  ; instance id (...\MEDIA_HOST) in PrepareHardware and only takes that pool's
  ; memory resource. The other pools are bound but left idle.

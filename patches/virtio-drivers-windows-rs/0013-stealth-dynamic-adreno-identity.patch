@@ -2,7 +2,7 @@ diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
 index b03dd53..a085824 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
-@@ -919,6 +919,114 @@ const DROIDVM_BRIGHTNESS_MAGIC: u32 = 0x42524748; // "BRGH"
+@@ -919,6 +919,91 @@ const DROIDVM_BRIGHTNESS_MAGIC: u32 = 0x42524748; // "BRGH"
  const DROIDVM_BRIGHTNESS_GET_MAGIC: u32 = 0x42524700; // "BRG\0"
  const DROIDVM_BRIGHTNESS_SET_PREFIX: u32 = 0x42525300; // "BRS\0" | pct (0..100)
  const ESCAPE_THERMAL_TAG: u64 = u64::from_ne_bytes(*b"VESCTHRM");
@@ -22,39 +22,16 @@ index b03dd53..a085824 100644
 +static DETECTED_GPU_ID: AtomicU32 = AtomicU32::new(0);
 +
 +fn detect_adreno_model(chip_id: u64, gpu_id: u32) -> Option<&'static str> {
++    // Map physical Adreno tier onto matching Windows-on-ARM Snapdragon X laptop GPU
++    // so GPU identity stays 100% consistent with Lenovo Snapdragon X SMBIOS/CPU.
 +    let lo = (chip_id & 0xFFFF_FFFF) as u32;
 +    match lo {
-+        0x4305_1400..=0x4305_14FF => Some("750"),
-+        0x4305_0A01 | 0x4305_0B00 => Some("740"),
-+        0x4305_0C01 => Some("X1-85"),
-+        0x4305_0A00 => Some("A32"),
-+        0x4303_0B00..=0x4303_0BFF => Some("735"),
-+        0x4303_0C00 => Some("X1-45"),
-+        0x4302_0100 => Some("722"),
-+        0x0703_0001 => Some("730"),
-+        0x0703_0002 => Some("725"),
-+        0x0700_2000 => Some("702"),
-+        0x0700_0400 => Some("704"),
-+        0x4401_0000..=0x4401_00FF => Some("810"),
-+        0x4403_0000..=0x4403_00FF => Some("825"),
-+        0x4403_0A00..=0x4403_0AFF => Some("829"),
-+        0x4405_0000..=0x4405_00FF => Some("830"),
-+        0x4405_0A00..=0x4405_0AFF => Some("840"),
++        0x4305_0C01 | 0x4405_0000..=0x4405_0AFF => Some("X1-85"),
 +        0x4407_0031 => Some("X2-85"),
 +        0x4407_0041 => Some("X2-90"),
 +        _ => match gpu_id {
-+            750 => Some("750"),
-+            740 => Some("740"),
-+            735 => Some("735"),
-+            730 => Some("730"),
-+            725 => Some("725"),
-+            702 => Some("702"),
-+            840 => Some("840"),
-+            830 => Some("830"),
-+            829 => Some("829"),
-+            825 => Some("825"),
-+            810 => Some("810"),
-+            _ => None,
++            830 | 840 => Some("X1-85"),
++            _ => Some("X1-45"),
 +        },
 +    }
 +}
@@ -117,7 +94,7 @@ index b03dd53..a085824 100644
  
  #[repr(C)]
  #[derive(Clone, Copy, Default)]
-@@ -1674,6 +1782,9 @@ impl Adapter {
+@@ -1674,6 +1759,9 @@ impl Adapter {
          self.flip_timer = Some(flip_timer);
  
          let drm_size = state.capset_info[CapsetId::Drm as usize].0.size;
@@ -127,7 +104,7 @@ index b03dd53..a085824 100644
          if drm_size >= size_of::<HostThermalCaps>() as u32 {
              probe_host_brightness_now(&state.queue_handler.chan, drm_size);
              self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
-@@ -2019,8 +2130,17 @@ impl Adapter {
+@@ -2019,8 +2107,17 @@ impl Adapter {
                          bios_version: [0u16; 32],
                          gpu_architecture: [0u16; 32],
                      };

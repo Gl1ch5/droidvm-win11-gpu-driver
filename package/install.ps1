@@ -143,7 +143,7 @@ try {
             $dwm | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
         }
-        $disp = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_17CB&DEV_8650*' }
+        $disp = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_17CB&DEV_011A*' }
         if ($disp -and $disp.Status -eq 'OK') {
             Write-Host 'Live GPU hot-restart succeeded (Display Status = OK). No reboot required.'
         } else {

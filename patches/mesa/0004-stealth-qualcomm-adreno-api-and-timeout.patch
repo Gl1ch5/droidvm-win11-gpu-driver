@@ -20,58 +20,44 @@ index 8c2596a..93a0cf2 100644
     if (pdevice->info->chip >= 7) {
        p->conformanceVersion = (VkConformanceVersion) {
           .major = 1,
-@@ -1786,18 +1787,24 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1786,18 +1787,11 @@ tu_physical_device_init(struct tu_physical_device *device,
      */
     bool raytracing_disabled = info.props.has_sw_fuse &&
        !device->has_raytracing;
 -   const char *rt_suffix = raytracing_disabled ? " (raytracing disabled)" : "";
-+   (void)raytracing_disabled;
- 
-    if (strncmp(fd_name, "FD", 2) == 0) {
-       device->name = vk_asprintf(&instance->vk.alloc,
-                                  VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
+-
+-   if (strncmp(fd_name, "FD", 2) == 0) {
+-      device->name = vk_asprintf(&instance->vk.alloc,
+-                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
 -                                 "Turnip Adreno (TM) %s%s", &fd_name[2],
 -                                 rt_suffix);
-+                                 "Qualcomm(R) Adreno(TM) %s GPU", &fd_name[2]);
-+   } else if (strncmp(fd_name, "Adreno (TM) ", 12) == 0) {
-+      device->name = vk_asprintf(&instance->vk.alloc,
-+                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
-+                                 "Qualcomm(R) Adreno(TM) %s GPU", &fd_name[12]);
-+   } else if (strncmp(fd_name, "Adreno ", 7) == 0) {
-+      device->name = vk_asprintf(&instance->vk.alloc,
-+                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
-+                                 "Qualcomm(R) Adreno(TM) %s GPU", &fd_name[7]);
-    } else {
-       device->name = vk_asprintf(&instance->vk.alloc,
-                                  VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
+-   } else {
+-      device->name = vk_asprintf(&instance->vk.alloc,
+-                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
 -                                 "%s%s", fd_name, rt_suffix);
 -
-+                                 "Qualcomm(R) %s GPU", fd_name);
-    }
+-   }
++   (void)raytracing_disabled;
++   const char *woa_gpu = (strstr(fd_name, "X1-85") || strstr(fd_name, "830") || strstr(fd_name, "840"))
++                            ? "X1-85" : "X1-45";
++   device->name = vk_asprintf(&instance->vk.alloc,
++                              VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
++                              "Qualcomm(R) Adreno(TM) %s GPU", woa_gpu);
     if (!device->name) {
        return vk_startup_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
-diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+ diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
 index 918aeb3..df69018 100644
 --- a/src/gallium/drivers/freedreno/freedreno_screen.c
 +++ b/src/gallium/drivers/freedreno/freedreno_screen.c
-@@ -94,13 +94,25 @@ bool fd_binning_enabled = true;
+@@ -94,13 +94,16 @@ bool fd_binning_enabled = true;
  static const char *
  fd_screen_get_name(struct pipe_screen *pscreen)
  {
 -   return fd_dev_name(fd_screen(pscreen)->dev_id);
-+   static char formatted[128];
 +   const char *raw = fd_dev_name(fd_screen(pscreen)->dev_id);
-+   if (!raw)
-+      return "Qualcomm(R) Adreno(TM) GPU";
-+   if (strncmp(raw, "FD", 2) == 0)
-+      snprintf(formatted, sizeof(formatted), "Qualcomm(R) Adreno(TM) %s GPU", raw + 2);
-+   else if (strncmp(raw, "Adreno (TM) ", 12) == 0)
-+      snprintf(formatted, sizeof(formatted), "Qualcomm(R) Adreno(TM) %s GPU", raw + 12);
-+   else if (strncmp(raw, "Adreno ", 7) == 0)
-+      snprintf(formatted, sizeof(formatted), "Qualcomm(R) Adreno(TM) %s GPU", raw + 7);
-+   else
-+      snprintf(formatted, sizeof(formatted), "Qualcomm(R) %s GPU", raw);
-+   return formatted;
++   if (raw && (strstr(raw, "X1-85") || strstr(raw, "830") || strstr(raw, "840")))
++      return "Qualcomm(R) Adreno(TM) X1-85 GPU";
++   return "Qualcomm(R) Adreno(TM) X1-45 GPU";
  }
  
  static const char *

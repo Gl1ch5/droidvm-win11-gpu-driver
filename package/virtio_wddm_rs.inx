@@ -36,8 +36,8 @@ qcvulkan_icd.aarch64.json = 1,,
 %ManufacturerName%=Standard,NTarm64.10.0...16299
 
 [Standard.NTarm64.10.0...16299]
-%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_8650&SUBSYS_865017CB&REV_01
-%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_8650
+%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_011A&SUBSYS_011A17AA&REV_01
+%VirtioGpu.DeviceDesc% = VirtioGpu_Inst, PCI\VEN_17CB&DEV_011A
 
 [VirtioGpu_Files.Driver]
 qcdxkm8650.sys,,,2

@@ -2,7 +2,7 @@ diff --git a/virtio-drivers/src/transport/pci.rs b/virtio-drivers/src/transport/
 index 1111111..2222222 100644
 --- a/virtio-drivers/src/transport/pci.rs
 +++ b/virtio-drivers/src/transport/pci.rs
-@@ -26,8 +26,12 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
+@@ -26,6 +26,9 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
  /// The PCI vendor ID for VirtIO devices.
  pub const VIRTIO_VENDOR_ID: u16 = 0x1af4;
  
@@ -11,21 +11,30 @@ index 1111111..2222222 100644
 +
  /// The offset to add to a VirtIO device ID to get the corresponding PCI device ID.
  const PCI_DEVICE_ID_OFFSET: u16 = 0x1040;
-+const QUALCOMM_DEVICE_ID_OFFSET: u16 = 0x8640;
  
- const TRANSITIONAL_NETWORK: u16 = 0x1000;
- const TRANSITIONAL_BLOCK: u16 = 0x1001;
-@@ -71,6 +75,9 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
+@@ -71,6 +74,21 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
          TRANSITIONAL_ENTROPY_SOURCE => Some(DeviceType::EntropySource),
          TRANSITIONAL_9P_TRANSPORT => Some(DeviceType::_9P),
          0x6968 | 0x6969 => Some(DeviceType::GPU),
-+        id if (QUALCOMM_DEVICE_ID_OFFSET..=QUALCOMM_DEVICE_ID_OFFSET + 0x3f).contains(&id) => {
-+            DeviceType::try_from(id - QUALCOMM_DEVICE_ID_OFFSET).ok()
-+        }
++        0x1107 => Some(DeviceType::Network),
++        0x0306 => Some(DeviceType::Block),
++        0x040A => Some(DeviceType::Console),
++        0x050E => Some(DeviceType::EntropySource),
++        0x0512 => Some(DeviceType::MemoryBallooning),
++        0x0308 => Some(DeviceType::SCSIHost),
++        0x040C => Some(DeviceType::_9P),
++        0x011A => Some(DeviceType::GPU),
++        0x0204 => Some(DeviceType::Input),
++        0x040E => Some(DeviceType::Socket),
++        0x0701 => Some(DeviceType::Sound),
++        0x030C => Some(DeviceType::FileSystem),
++        0x030E => Some(DeviceType::PMEM),
++        0x0602 => DeviceType::try_from(48).ok(),
++        0x0518 => DeviceType::try_from(60).ok(),
          id if id >= PCI_DEVICE_ID_OFFSET => DeviceType::try_from(id - PCI_DEVICE_ID_OFFSET).ok(),
          _ => None,
      }
-@@ -79,7 +86,9 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
+@@ -79,7 +97,9 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
  /// Returns the type of VirtIO device to which the given PCI vendor and device ID corresponds, or
  /// `None` if it is not a recognised VirtIO device.
  pub fn virtio_device_type(device_function_info: &DeviceFunctionInfo) -> Option<DeviceType> {
@@ -36,7 +45,7 @@ index 1111111..2222222 100644
          device_type(device_function_info.device_id)
      } else {
          None
-@@ -119,7 +128,7 @@ impl PciTransport {
+@@ -119,7 +139,7 @@ impl PciTransport {
          let device_vendor = root.configuration_access.read_word(device_function, 0);
          let device_id = (device_vendor >> 16) as u16;
          let vendor_id = device_vendor as u16;
