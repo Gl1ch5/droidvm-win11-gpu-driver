@@ -1,0 +1,83 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 8c2596a..93a0cf2 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1072,13 +1072,14 @@ static void
+ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
+                                       struct vk_properties *p)
+ {
+-   p->driverID = VK_DRIVER_ID_MESA_TURNIP;
++   p->driverID = VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+    memset(p->driverName, 0, sizeof(p->driverName));
+    snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
+-            "turnip Mesa driver");
++            "Qualcomm Technologies Inc. Adreno Vulkan Driver");
+    memset(p->driverInfo, 0, sizeof(p->driverInfo));
+    snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
++            "%s Vulkan 1.4",
++            pdevice->name ? pdevice->name : "Qualcomm Adreno");
+    if (pdevice->info->chip >= 7) {
+       p->conformanceVersion = (VkConformanceVersion) {
+          .major = 1,
+@@ -1786,18 +1787,11 @@ tu_physical_device_init(struct tu_physical_device *device,
+     */
+    bool raytracing_disabled = info.props.has_sw_fuse &&
+       !device->has_raytracing;
+-   const char *rt_suffix = raytracing_disabled ? " (raytracing disabled)" : "";
+-
+-   if (strncmp(fd_name, "FD", 2) == 0) {
+-      device->name = vk_asprintf(&instance->vk.alloc,
+-                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
+-                                 "Turnip Adreno (TM) %s%s", &fd_name[2],
+-                                 rt_suffix);
+-   } else {
+-      device->name = vk_asprintf(&instance->vk.alloc,
+-                                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
+-                                 "%s%s", fd_name, rt_suffix);
+-
+-   }
++   (void)raytracing_disabled;
++   const char *woa_gpu = (strstr(fd_name, "X1-85") || strstr(fd_name, "830") || strstr(fd_name, "840"))
++                            ? "X1-85" : "X1-45";
++   device->name = vk_asprintf(&instance->vk.alloc,
++                              VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE,
++                              "Qualcomm(R) Adreno(TM) %s GPU", woa_gpu);
+    if (!device->name) {
+       return vk_startup_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+ diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 918aeb3..df69018 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -94,13 +94,16 @@ bool fd_binning_enabled = true;
+ static const char *
+ fd_screen_get_name(struct pipe_screen *pscreen)
+ {
+-   return fd_dev_name(fd_screen(pscreen)->dev_id);
++   const char *raw = fd_dev_name(fd_screen(pscreen)->dev_id);
++   if (raw && (strstr(raw, "X1-85") || strstr(raw, "830") || strstr(raw, "840")))
++      return "Qualcomm(R) Adreno(TM) X1-85 GPU";
++   return "Qualcomm(R) Adreno(TM) X1-45 GPU";
+ }
+ 
+ static const char *
+ fd_screen_get_vendor(struct pipe_screen *pscreen)
+ {
+-   return "freedreno";
++   return "Qualcomm";
+ }
+ 
+ static const char *
+diff --git a/src/virtio/vdrm/vdrm_wddm.c b/src/virtio/vdrm/vdrm_wddm.c
+index c78bb0e..50add38 100644
+--- a/src/virtio/vdrm/vdrm_wddm.c
++++ b/src/virtio/vdrm/vdrm_wddm.c
+@@ -176,7 +176,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(vdrm_wddm_virtual_submit, "VDRM_WDDM_VIRTUAL_SUBMIT",
+  * the 3D node BSODed (979). Leave the default at Copy. */
+ DEBUG_GET_ONCE_NUM_OPTION(vdrm_wddm_virtual_node, "VDRM_WDDM_VIRTUAL_NODE", 2)
+ /* Bounded wait for the host to consume an accepted virtual submission. */
+-DEBUG_GET_ONCE_NUM_OPTION(vdrm_wddm_virtual_timeout_ms, "VDRM_WDDM_VIRTUAL_TIMEOUT_MS", 5000)
++DEBUG_GET_ONCE_NUM_OPTION(vdrm_wddm_virtual_timeout_ms, "VDRM_WDDM_VIRTUAL_TIMEOUT_MS", 20000)
+ /* Route GPU execbuf (ring>=1) through D3DKMTRender on the existing
+  * physical Graphics context so VidSch accounts it as 3D engine time
+  * (Task Manager "3D" for every VK/GL process). On by default since 980:

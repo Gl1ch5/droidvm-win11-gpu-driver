@@ -1,0 +1,22 @@
+diff --git a/vk_bootstrap.c b/vk_bootstrap.c
+index 7fd041c..7ec1443 100644
+--- a/vk_bootstrap.c
++++ b/vk_bootstrap.c
+@@ -121,7 +121,7 @@ static const char *get_drm_context_type_name(uint32_t drm_context_type) {
+ 
+ static const wchar_t *get_drm_context_type_icd_name(uint32_t drm_context_type) {
+     switch (drm_context_type) {
+-        case VIRTGPU_DRM_CONTEXT_MSM:      return L"vulkan_freedreno.dll";
++        case VIRTGPU_DRM_CONTEXT_MSM:      return L"qcvulkan_icd.dll";
+         // TODO: port more drivers
+         /*
+         case VIRTGPU_DRM_CONTEXT_AMDGPU:   return L"vulkan_radeon.dll";
+@@ -266,7 +266,7 @@ HRESULT virtio_wddm_vk_bootstrap(VIRTIO_WDDM_VkBootstrap *vk, VIRTIO_WDDM_Capset
+     memset(vk, 0, sizeof(*vk));
+ 
+     /* Keep the loader in the signed package and in the same ABI as the ICD. */
+-    vk->vulkan = load_icd(L"droidvm_vulkan.dll");
++    vk->vulkan = load_icd(L"qcvulkan_loader.dll");
+     if (!vk->vulkan) {
+         ERROR("%s: Vulkan loader unavailable: %lu", __FUNCTION__, GetLastError());
+         return E_FAIL;

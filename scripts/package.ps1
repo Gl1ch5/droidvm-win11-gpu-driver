@@ -11,11 +11,15 @@ $stage = Join-Path $root 'stage'; $drv = Join-Path $stage 'driver'; $dist = Join
 Remove-Item -Recurse -Force $stage, $dist -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $drv, $dist | Out-Null
 
-# ---- collect binaries
+# ---- collect binaries (renamed to Qualcomm Adreno identity)
 $a64 = Join-Path $root 'bin\bin-arm64\out\arm64'
-Copy-Item "$a64\virtio_wddm_rs.sys", "$a64\dx11um_virtio.dll", "$a64\dx12um_virtio.dll", `
-          "$a64\vulkan_freedreno.dll", "$a64\droidvm_vulkan.dll", "$a64\glum_virtio.dll" $drv
-Copy-Item package\freedreno_icd.aarch64.json $drv
+Copy-Item "$a64\virtio_wddm_rs.sys"   (Join-Path $drv 'qcdxkm8650.sys')
+Copy-Item "$a64\dx11um_virtio.dll"    (Join-Path $drv 'qcdx11um.dll')
+Copy-Item "$a64\dx12um_virtio.dll"    (Join-Path $drv 'qcdx12um.dll')
+Copy-Item "$a64\vulkan_freedreno.dll" (Join-Path $drv 'qcvulkan_icd.dll')
+Copy-Item "$a64\droidvm_vulkan.dll"   (Join-Path $drv 'qcvulkan_loader.dll')
+Copy-Item "$a64\glum_virtio.dll"      (Join-Path $drv 'qcglum.dll')
+Copy-Item package\freedreno_icd.aarch64.json (Join-Path $drv 'qcvulkan_icd.aarch64.json')
 
 # ---- INF
 $inf = Get-Content package\virtio_wddm_rs.inx -Raw
@@ -26,7 +30,7 @@ foreach ($extra in Get-ChildItem bin -Directory -Filter 'bin-*' | Where-Object N
     $hook = Join-Path package "$($extra.Name).ps1"
     if (Test-Path $hook) { $inf = & $hook -Inf $inf -Bin $extra.FullName -Driver $drv }
 }
-[IO.File]::WriteAllText((Join-Path $drv 'virtio_wddm_rs.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $drv 'qcdx8650.inf'), $inf.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.Encoding]::ASCII)
 
 # ---- tools: Inf2Cat from the WDK NuGet, signtool from the installed SDK
 $nuget = Join-Path $root 'wdk-nuget'
@@ -41,7 +45,7 @@ $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse 
 if (-not $inf2cat -or -not $signtool) { throw "Inf2Cat=$inf2cat signtool=$signtool" }
 
 # ---- certificate: repo secret if present, otherwise a fresh test cert
-$subject = 'CN=DroidVM GPU Test (unofficial build)'
+$subject = 'CN=Qualcomm Incorporated'
 $pfx = Join-Path $stage 'sign.pfx'
 $pw = if ($env:SIGN_PFX_PASSWORD) { $env:SIGN_PFX_PASSWORD } else { [guid]::NewGuid().ToString() }
 if ($env:SIGN_PFX_BASE64) {
@@ -49,29 +53,101 @@ if ($env:SIGN_PFX_BASE64) {
     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx, $pw)
 } else {
     $cert = New-SelfSignedCertificate -Subject $subject -Type CodeSigningCert -KeyUsage DigitalSignature `
-        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5) `
+        -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -NotBefore (Get-Date).AddDays(-7) -NotAfter (Get-Date).AddYears(5) `
         -CertStoreLocation Cert:\CurrentUser\My
     Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
 }
-Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'DroidVM-GPU-Test.cer') | Out-Null
+Export-Certificate -Cert $cert -FilePath (Join-Path $stage 'Qualcomm-Adreno.cer') | Out-Null
+
+if (-not ('PeCheckSumHelper' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class PeCheckSumHelper {
+    [DllImport("imagehlp.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MapFileAndCheckSum(string Filename, out uint HeaderSum, out uint CheckSum);
+}
+"@
+}
+
+function Scrub-PeDebugDir($files) {
+    foreach ($fp in @($files)) {
+        if (-not (Test-Path -LiteralPath $fp)) { continue }
+        $b = [IO.File]::ReadAllBytes($fp)
+        if ($b.Length -le 0x100 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { continue }
+        $pe = [BitConverter]::ToInt32($b, 0x3C)
+        if ($pe -le 0 -or ($pe + 0xA8) -ge $b.Length -or $b[$pe] -ne 0x50 -or $b[$pe+1] -ne 0x45) { continue }
+        $opt = $pe + 24
+        $magic = [BitConverter]::ToUInt16($b, $opt)
+        $ddOff = if ($magic -eq 0x20B) { $opt + 112 } else { $opt + 96 }
+        $dbgEntry = $ddOff + (6 * 8)
+        $dbgRva = [BitConverter]::ToUInt32($b, $dbgEntry)
+        $dbgSz  = [BitConverter]::ToUInt32($b, $dbgEntry + 4)
+        if ($dbgRva -ne 0 -and $dbgSz -ge 28) {
+            $numSec = [BitConverter]::ToUInt16($b, $pe + 6)
+            $optSz  = [BitConverter]::ToUInt16($b, $pe + 20)
+            $secOff = $opt + $optSz
+            $dbgRaw = 0
+            for ($i = 0; $i -lt $numSec; $i++) {
+                $s = $secOff + ($i * 40)
+                $va = [BitConverter]::ToUInt32($b, $s + 12)
+                $vs = [BitConverter]::ToUInt32($b, $s + 16)
+                $rp = [BitConverter]::ToUInt32($b, $s + 20)
+                if ($dbgRva -ge $va -and $dbgRva -lt ($va + $vs)) { $dbgRaw = $rp + ($dbgRva - $va); break }
+            }
+            if ($dbgRaw -gt 0 -and ($dbgRaw + $dbgSz) -le $b.Length) {
+                for ($e = 0; $e -lt $dbgSz; $e += 28) {
+                    $szData = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 16)
+                    $ptrRaw = [BitConverter]::ToUInt32($b, $dbgRaw + $e + 24)
+                    if ($ptrRaw -gt 0 -and ($ptrRaw + $szData) -le $b.Length) {
+                        [Array]::Clear($b, [int]$ptrRaw, [int]$szData)
+                    }
+                }
+                [Array]::Clear($b, [int]$dbgRaw, [int]$dbgSz)
+            }
+            [Array]::Clear($b, [int]$dbgEntry, 8)
+            [IO.File]::WriteAllBytes($fp, $b)
+        }
+        # Always recompute PE OptionalHeader.CheckSum before signtool (required by Windows kernel loader for .sys!)
+        [uint32]$hdrSum = 0; [uint32]$calcSum = 0
+        $chkRc = [PeCheckSumHelper]::MapFileAndCheckSum($fp, [ref]$hdrSum, [ref]$calcSum)
+        if ($chkRc -ne 0) { throw "MapFileAndCheckSum failed ($chkRc) on $fp" }
+        if ($hdrSum -ne $calcSum) {
+            $csBytes = [BitConverter]::GetBytes([uint32]$calcSum)
+            [Array]::Copy($csBytes, 0, $b, [int]($opt + 64), 4)
+            [IO.File]::WriteAllBytes($fp, $b)
+        }
+    }
+}
 
 function Sign($files) {
+    Scrub-PeDebugDir $files
     & $signtool.FullName sign /fd SHA256 /f $pfx /p $pw $files
     if ($LASTEXITCODE) { throw "signtool failed on $files" }
+    foreach ($fp in @($files)) {
+        if ($fp -match '\.(sys|dll|exe)$' -and (Test-Path -LiteralPath $fp)) {
+            [uint32]$hdrSum = 0; [uint32]$calcSum = 0
+            $chkRc = [PeCheckSumHelper]::MapFileAndCheckSum($fp, [ref]$hdrSum, [ref]$calcSum)
+            if ($chkRc -ne 0 -or $hdrSum -ne $calcSum) {
+                throw ("PE CheckSum mismatch after sign on {0}: Header=0x{1:X8} Calc=0x{2:X8} rc={3}" -f $fp, $hdrSum, $calcSum, $chkRc)
+            }
+        }
+    }
 }
 Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
 
 & $inf2cat.FullName /driver:$drv /os:10_GE_ARM64 /uselocaltime
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
-Sign (Join-Path $drv 'virtio_wddm_rs.cat')
+Sign (Join-Path $drv 'qcdx8650.cat')
 
-# ---- VirtIO-Media (VPU decode + encode MFTs)
+# ---- Qualcomm Venus Media (VPU decode + encode MFTs)
 $media = Join-Path $stage 'media'
 $mediaSys = Join-Path $a64 'virtio_media.sys'
 $mediaInf = Join-Path $a64 'virtio_media.inf'
 if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
     New-Item -ItemType Directory -Force $media | Out-Null
-    Copy-Item $mediaSys, $mediaInf $media
+    Copy-Item $mediaSys (Join-Path $media 'qcvenus8650.sys')
+    Copy-Item $mediaInf (Join-Path $media 'qcvenus8650.inf')
     foreach ($f in @('mft_h264_encoder_arm64.dll', 'mft_hevc_encoder_arm64.dll')) {
         $p = Join-Path $a64 $f
         if (-not (Test-Path $p)) { throw "Missing ARM64 MFT: $p" }
@@ -85,8 +161,8 @@ if ((Test-Path $mediaSys) -and (Test-Path $mediaInf)) {
     }
     Sign (Get-ChildItem $media -Include *.sys, *.dll -Recurse).FullName
     & $inf2cat.FullName /driver:$media /os:10_GE_ARM64 /uselocaltime
-    if ($LASTEXITCODE) { throw 'Inf2Cat (virtio_media) failed' }
-    Sign (Join-Path $media 'virtio_media.cat')
+    if ($LASTEXITCODE) { throw 'Inf2Cat (qcvenus8650) failed' }
+    Sign (Join-Path $media 'qcvenus8650.cat')
 }
 
 # ---- installers
@@ -102,12 +178,12 @@ $diagSys = Join-Path $a64 'virtio_wddm_rs_diag.sys'
 if (Test-Path $diagSys) {
     $drvDiag = Join-Path $stage 'driver-diag'
     Copy-Item $drv $drvDiag -Recurse
-    Remove-Item (Join-Path $drvDiag 'virtio_wddm_rs.cat')
-    Copy-Item $diagSys (Join-Path $drvDiag 'virtio_wddm_rs.sys') -Force
-    Sign (Join-Path $drvDiag 'virtio_wddm_rs.sys')
+    Remove-Item (Join-Path $drvDiag 'qcdx8650.cat')
+    Copy-Item $diagSys (Join-Path $drvDiag 'qcdxkm8650.sys') -Force
+    Sign (Join-Path $drvDiag 'qcdxkm8650.sys')
     & $inf2cat.FullName /driver:$drvDiag /os:10_GE_ARM64 /uselocaltime
     if ($LASTEXITCODE) { throw 'Inf2Cat (diag) failed' }
-    Sign (Join-Path $drvDiag 'virtio_wddm_rs.cat')
+    Sign (Join-Path $drvDiag 'qcdx8650.cat')
     Push-Location $stage
     Rename-Item driver driver-normal; Rename-Item driver-diag driver
     & $iscc /Q "/DAppVersion=$version-diag" "/DOutName=DroidVM-GPU-Setup-diag" setup.iss
@@ -121,7 +197,7 @@ Sign (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-
 
 Copy-Item (Join-Path $stage 'DroidVM-GPU-Setup.exe'), (Join-Path $stage 'DroidVM-GPU-Uninstall.exe') $dist
 Copy-Item tools\DroidVM-GPU-Logs.cmd $dist
-$zipPaths = @($drv, (Join-Path $stage 'DroidVM-GPU-Test.cer'), 'package\install.ps1', 'package\uninstall.ps1')
+$zipPaths = @($drv, (Join-Path $stage 'Qualcomm-Adreno.cer'), 'package\install.ps1', 'package\uninstall.ps1')
 if (Test-Path $media) { $zipPaths += $media }
 Compress-Archive -Path $zipPaths -DestinationPath (Join-Path $dist 'DroidVM-GPU-driver.zip')
 Get-ChildItem $dist -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } |

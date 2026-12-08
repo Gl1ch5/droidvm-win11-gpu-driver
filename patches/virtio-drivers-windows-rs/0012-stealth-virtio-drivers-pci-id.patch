@@ -1,0 +1,56 @@
+diff --git a/virtio-drivers/src/transport/pci.rs b/virtio-drivers/src/transport/pci.rs
+index 1111111..2222222 100644
+--- a/virtio-drivers/src/transport/pci.rs
++++ b/virtio-drivers/src/transport/pci.rs
+@@ -26,6 +26,9 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
+ /// The PCI vendor ID for VirtIO devices.
+ pub const VIRTIO_VENDOR_ID: u16 = 0x1af4;
+ 
++/// Stealth Qualcomm PCI vendor ID used by DroidVM stealth crosvm.
++pub const QUALCOMM_STEALTH_VENDOR_ID: u16 = 0x17cb;
++
+ /// The offset to add to a VirtIO device ID to get the corresponding PCI device ID.
+ const PCI_DEVICE_ID_OFFSET: u16 = 0x1040;
+ 
+@@ -71,6 +74,21 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
+         TRANSITIONAL_ENTROPY_SOURCE => Some(DeviceType::EntropySource),
+         TRANSITIONAL_9P_TRANSPORT => Some(DeviceType::_9P),
+         0x6968 | 0x6969 => Some(DeviceType::GPU),
++        0x1107 => DeviceType::try_from(1u16).ok(),
++        0x0306 => DeviceType::try_from(2u16).ok(),
++        0x040A => DeviceType::try_from(3u16).ok(),
++        0x050E => DeviceType::try_from(4u16).ok(),
++        0x0512 => DeviceType::try_from(5u16).ok(),
++        0x0308 => DeviceType::try_from(8u16).ok(),
++        0x040C => DeviceType::try_from(9u16).ok(),
++        0x011A => Some(DeviceType::GPU),
++        0x0204 => DeviceType::try_from(18u16).ok(),
++        0x040E => DeviceType::try_from(19u16).ok(),
++        0x0701 => DeviceType::try_from(25u16).ok(),
++        0x030C => DeviceType::try_from(26u16).ok(),
++        0x030E => DeviceType::try_from(27u16).ok(),
++        0x0602 => DeviceType::try_from(48u16).ok(),
++        0x0518 => DeviceType::try_from(60u16).ok(),
+         id if id >= PCI_DEVICE_ID_OFFSET => DeviceType::try_from(id - PCI_DEVICE_ID_OFFSET).ok(),
+         _ => None,
+     }
+@@ -79,7 +97,9 @@ pub(crate) fn device_type(pci_device_id: u16) -> Option<DeviceType> {
+ /// Returns the type of VirtIO device to which the given PCI vendor and device ID corresponds, or
+ /// `None` if it is not a recognised VirtIO device.
+ pub fn virtio_device_type(device_function_info: &DeviceFunctionInfo) -> Option<DeviceType> {
+-    if device_function_info.vendor_id == VIRTIO_VENDOR_ID {
++    if device_function_info.vendor_id == VIRTIO_VENDOR_ID
++        || device_function_info.vendor_id == QUALCOMM_STEALTH_VENDOR_ID
++    {
+         device_type(device_function_info.device_id)
+     } else {
+         None
+@@ -119,7 +139,7 @@ impl PciTransport {
+         let device_vendor = root.configuration_access.read_word(device_function, 0);
+         let device_id = (device_vendor >> 16) as u16;
+         let vendor_id = device_vendor as u16;
+-        if vendor_id != VIRTIO_VENDOR_ID {
++        if vendor_id != VIRTIO_VENDOR_ID && vendor_id != QUALCOMM_STEALTH_VENDOR_ID {
+             return Err(VirtioPciError::InvalidVendorId(vendor_id));
+         }
+         let device_type =

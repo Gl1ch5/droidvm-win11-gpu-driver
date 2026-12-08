@@ -210,10 +210,10 @@ index e6bc177..0d938b4 100644
 +        }
 +        let thread = KeThread::spawn(worker_main, state_ptr).ok()?;
 +
-+        // Register \Callback\DroidVmThermal for kernel thermal zone consumers
++        // Register \Callback\QcThermalZone for kernel thermal zone consumers
 +        let mut cb_obj: wdk::wdm::PCALLBACK_OBJECT = null_mut();
 +        let mut cb_reg: PVOID = null_mut();
-+        let mut name_buf: Vec<u16> = "\\Callback\\DroidVmThermal".encode_utf16().collect();
++        let mut name_buf: Vec<u16> = "\\Callback\\QcThermalZone".encode_utf16().collect();
 +        let mut ustr = wdk::wdm::UNICODE_STRING {
 +            Length: (name_buf.len() * 2) as u16,
 +            MaximumLength: (name_buf.len() * 2) as u16,
@@ -446,7 +446,7 @@ index e6bc177..0d938b4 100644
 +                        bios_version: [0u16; 32],
 +                        gpu_architecture: [0u16; 32],
 +                    };
-+                    write_utf16_fixed(&mut out.bios_version, "DroidVM-Turnip");
++                    write_utf16_fixed(&mut out.bios_version, "QC-ADRENO750-1.32");
 +                    write_utf16_fixed(&mut out.gpu_architecture, "Adreno 750");
 +                    unsafe {
 +                        core::ptr::copy_nonoverlapping(

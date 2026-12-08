@@ -1,0 +1,126 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index b03dd53..a085824 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -919,6 +919,91 @@ const DROIDVM_BRIGHTNESS_MAGIC: u32 = 0x42524748; // "BRGH"
+ const DROIDVM_BRIGHTNESS_GET_MAGIC: u32 = 0x42524700; // "BRG\0"
+ const DROIDVM_BRIGHTNESS_SET_PREFIX: u32 = 0x42525300; // "BRS\0" | pct (0..100)
+ const ESCAPE_THERMAL_TAG: u64 = u64::from_ne_bytes(*b"VESCTHRM");
++const VIRTGPU_DRM_CONTEXT_MSM: u32 = 1;
++const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
++const DEVPKEY_DEVICE_FRIENDLY_NAME: wdk::wdm::DEVPROPKEY = wdk::wdm::DEVPROPKEY {
++    fmtid: wdk::wdm::DEVPROPGUID {
++        Data1: 0xa45c_254e,
++        Data2: 0xdf1c,
++        Data3: 0x4efd,
++        Data4: [0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0],
++    },
++    pid: 14,
++};
++
++static DETECTED_CHIP_ID: AtomicU64 = AtomicU64::new(0);
++static DETECTED_GPU_ID: AtomicU32 = AtomicU32::new(0);
++
++fn detect_adreno_model(chip_id: u64, gpu_id: u32) -> Option<&'static str> {
++    // Map physical Adreno tier onto matching Windows-on-ARM Snapdragon X laptop GPU
++    // so GPU identity stays 100% consistent with Lenovo Snapdragon X SMBIOS/CPU.
++    let lo = (chip_id & 0xFFFF_FFFF) as u32;
++    match lo {
++        0x4305_0C01 | 0x4405_0000..=0x4405_0AFF => Some("X1-85"),
++        0x4407_0031 => Some("X2-85"),
++        0x4407_0041 => Some("X2-90"),
++        _ => match gpu_id {
++            830 | 840 => Some("X1-85"),
++            _ => Some("X1-45"),
++        },
++    }
++}
++
++fn set_gpu_friendly_name(pdo: *mut wdk::wdm::DEVICE_OBJECT, model: &str) {
++    if pdo.is_null() || ke_get_current_irql() != 0 {
++        return;
++    }
++    let full = alloc::format!("Qualcomm(R) Adreno(TM) {} GPU", model);
++    let mut buf = [0u16; 64];
++    let mut n = 0usize;
++    for ch in full.encode_utf16() {
++        if n + 1 >= buf.len() {
++            break;
++        }
++        buf[n] = ch;
++        n += 1;
++    }
++    buf[n] = 0;
++    let bytes = ((n + 1) * 2) as u32;
++    let _ = unsafe {
++        wdk::wdm::IoSetDevicePropertyData(
++            pdo,
++            &DEVPKEY_DEVICE_FRIENDLY_NAME,
++            0,
++            0,
++            DEVPROP_TYPE_STRING,
++            bytes,
++            buf.as_mut_ptr() as *mut core::ffi::c_void,
++        )
++    };
++}
++
++fn probe_adreno_identity(chan: &GpuChannel, drm_size: u32, pdo: *mut wdk::wdm::DEVICE_OBJECT) {
++    if ke_get_current_irql() != 0 || drm_size < 72 {
++        return;
++    }
++    let req = CapsetInfo {
++        version: 0,
++        size: drm_size,
++    };
++    if let Ok(buf) = chan.get_capset(CapsetId::Drm, &req) {
++        if buf.len() >= 72 {
++            let ctx_type = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
++            if ctx_type == VIRTGPU_DRM_CONTEXT_MSM {
++                let gpu_id = u32::from_le_bytes([buf[48], buf[49], buf[50], buf[51]]);
++                let chip_id = u64::from_le_bytes([
++                    buf[64], buf[65], buf[66], buf[67],
++                    buf[68], buf[69], buf[70], buf[71],
++                ]);
++                DETECTED_GPU_ID.store(gpu_id, Ordering::Relaxed);
++                DETECTED_CHIP_ID.store(chip_id, Ordering::Release);
++                if let Some(model) = detect_adreno_model(chip_id, gpu_id) {
++                    set_gpu_friendly_name(pdo, model);
++                }
++            }
++        }
++    }
++}
+ 
+ #[repr(C)]
+ #[derive(Clone, Copy, Default)]
+@@ -1674,6 +1759,9 @@ impl Adapter {
+         self.flip_timer = Some(flip_timer);
+ 
+         let drm_size = state.capset_info[CapsetId::Drm as usize].0.size;
++        if drm_size >= 72 {
++            probe_adreno_identity(&state.queue_handler.chan, drm_size, self.device.as_ptr().cast());
++        }
+         if drm_size >= size_of::<HostThermalCaps>() as u32 {
+             probe_host_brightness_now(&state.queue_handler.chan, drm_size);
+             self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
+@@ -2019,8 +2107,17 @@ impl Adapter {
+                         bios_version: [0u16; 32],
+                         gpu_architecture: [0u16; 32],
+                     };
+-                    write_utf16_fixed(&mut out.bios_version, "QC-ADRENO750-1.32");
+-                    write_utf16_fixed(&mut out.gpu_architecture, "Adreno 750");
++                    let chip_id = DETECTED_CHIP_ID.load(Ordering::Acquire);
++                    let gpu_id = DETECTED_GPU_ID.load(Ordering::Relaxed);
++                    if let Some(model) = detect_adreno_model(chip_id, gpu_id) {
++                        let bios = alloc::format!("QC-ADRENO{}-1.32", model);
++                        let arch = alloc::format!("Adreno {}", model);
++                        write_utf16_fixed(&mut out.bios_version, &bios);
++                        write_utf16_fixed(&mut out.gpu_architecture, &arch);
++                    } else {
++                        write_utf16_fixed(&mut out.bios_version, "QC-ADRENO-1.32");
++                        write_utf16_fixed(&mut out.gpu_architecture, "Adreno");
++                    }
+                     unsafe {
+                         core::ptr::copy_nonoverlapping(
+                             (&out as *const DxgkGpuVersion) as *const u8,

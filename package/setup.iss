@@ -7,10 +7,10 @@
 #endif
 [Setup]
 AppId={{6B0D1E52-4C1B-4E0A-9C3D-D401D0D0A829}
-AppName=Qualcomm Adreno 750 GPU Driver
+AppName=Qualcomm Adreno GPU Driver
 AppVersion={#AppVersion}
 AppPublisher=Qualcomm Incorporated
-DefaultDirName={commonpf}\Adreno750-GPU
+DefaultDirName={commonpf}\Qualcomm-Adreno-GPU
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=arm64
@@ -23,7 +23,7 @@ SolidCompression=yes
 AlwaysRestart=no
 LicenseFile=LICENSE.txt
 InfoBeforeFile=README-install.txt
-UninstallDisplayName=Qualcomm Adreno 750 GPU Driver
+UninstallDisplayName=Qualcomm Adreno GPU Driver
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -32,7 +32,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "media\*"; DestDir: "{app}\media"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "DroidVM-GPU-Test.cer"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Qualcomm-Adreno.cer"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README-install.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -51,5 +51,5 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
 [Code]
 function NeedRestart(): Boolean;
 begin
-  Result := FileExists(ExpandConstant('{commonappdata}\DroidVM-GPU\reboot-required'));
+  Result := FileExists(ExpandConstant('{commonappdata}\Qualcomm-Adreno\reboot-required'));
 end;
