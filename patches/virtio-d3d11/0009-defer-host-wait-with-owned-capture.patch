@@ -1,0 +1,434 @@
+diff --git a/d3d11_video.c b/d3d11_video.c
+index 7ab3938..9b75224 100644
+--- a/d3d11_video.c
++++ b/d3d11_video.c
+@@ -804,8 +804,37 @@ typedef struct VIRTIO_WDDM_VideoDecoder {
+     struct VIRTIO_WDDM_VideoDecoder *live_next;
+     BOOL live_linked;
+ 
++    /* DEFER-WAIT (fork patch 0009): keep OWNED-CAPTURE / direct_map intact while
++     * deferring the host decode wait (vm_map_frame) + upload from EndFrame until
++     * the target subresource is actually read (VideoProcessorBlt / DXVK read hook)
++     * or the in-flight ring reaches max_inflight.  Single-threaded FIFO: no worker
++     * thread, no lock contention, preserves strict V4L2 CAPTURE FIFO order. */
++#define VIRTIO_WDDM_DEFER_MAX 8u
++    struct {
++        ID3D11Resource *texture;
++        DXGI_FORMAT format;
++        UINT subresource;
++        UINT width;
++        UINT height;
++        UINT array_size;
++        UINT mips;
++        UINT view_mip;
++        UINT view_slice;
++        LONGLONG send_qpc;
++        double send_ms;
++    } defer_ring[VIRTIO_WDDM_DEFER_MAX];
++    UINT defer_head;
++    UINT defer_count;
++    BOOL defer_checked;
++    BOOL defer_enabled;
++    UINT defer_max_inflight;
++    UINT64 defer_sync_hits;
++    UINT64 defer_endframe_drains;
++
+ } VIRTIO_WDDM_VideoDecoder;
+ 
++static void decoder_defer_discard(VIRTIO_WDDM_VideoDecoder *object);
++
+ /* §7 P3 (round 28, show_existing_frame): drop the deferred hidden picture's
+  * output-view snapshot.  The decoder owns one reference on the texture while the
+  * picture waits for its show_existing unit; pipeline_submit() takes the job's own
+@@ -2254,6 +2283,7 @@ static BOOL decoder_flush_session(VIRTIO_WDDM_VideoDecoder *object, const char *
+      * any capture buffer the worker is holding, and bump the generation so the
+      * worker abandons what it is doing before the session is replaced. */
+     pipeline_quiesce(object, reason);
++    decoder_defer_discard(object);
+     if (!pipeline_tag_flush_safe(object)) return FALSE;
+     old_session = object->session_id;
+     memset(&fout, 0, sizeof(fout));
+@@ -2325,6 +2355,7 @@ static VOID APIENTRY virtio_wddm_video_destroy_video_decoder(
+         BOOL destroy_flush = FALSE;
+         /* P-BATCH ZEROCOPY: a frame that was mapped and never released would
+          * keep a capture buffer out of the queue the flush is about to close. */
++        decoder_defer_discard(object);
+         decoder_drop_direct(object);
+         if (object->submits > 0)
+             destroy_flush = decoder_flush_session(object, "destroy");
+@@ -4714,7 +4745,8 @@ static BOOL decoder_texstats_enabled(void) {
+  *     instead of one.  Either way the buffer is given back before returning. */
+ #define VIRTIO_WDDM_DIRECT_FAIL_STREAK_MAX 8u
+ 
+-static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_INFO *info) {
++static BOOL decoder_try_direct_frame_ex(VIRTIO_WDDM_VideoDecoder *object,
++                                        VM_FRAME_INFO *info, UINT timeout_ms) {
+     VM_FRAME_MAP map;
+     UINT64 need;
+     LONGLONG t0;
+@@ -4731,12 +4763,6 @@ static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_
+               (unsigned long long)object->direct_pairing_fixes);
+         decoder_drop_direct(object);
+         if (object->direct_active) {
+-            /* CONCURRENT-MAPPING (2026-10-25): the retry above did not take that
+-             * buffer back, so it is still checked out *and* still ours.  Mapping
+-             * another index now would leave this one behind (the pre-1.0.0.22
+-             * driver would have answered err=22; a 1.0.0.22 driver would happily
+-             * map and slowly consume the pool).  Fail this picture instead: it
+-             * goes down the staged path, which still has the other buffers. */
+             object->direct_release_blocked++;
+             ERROR("%s: the previous capture buffer (index %u) is still checked out "
+                   "-> not mapping another one for this picture (blocked #%llu)",
+@@ -4747,7 +4773,7 @@ static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_
+     }
+     memset(&map, 0, sizeof(map));
+     t0 = decoder_qpc_now();
+-    if (vm_map_frame(decoder_session_borrow(object), &map, 1000)) {
++    if (vm_map_frame(decoder_session_borrow(object), &map, timeout_ms)) {
+         need = (UINT64)map.Size;
+         if (map.UserVa == 0 || map.MappedLength == 0 || need == 0 ||
+             (UINT64)map.MappedLength < need) {
+@@ -4755,8 +4781,6 @@ static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_
+                   "size=%u, index %u) -> released, staged GET_FRAME for the rest "
+                   "of this session", __FUNCTION__, (unsigned long long)map.UserVa,
+                   map.MappedLength, map.Size, map.Index);
+-            /* CONCURRENT-MAPPING: give the index back through the checked helper,
+-             * so a refusal is counted with its index instead of being dropped. */
+             (void)decoder_release_index(object, map.Index, "unusable mapping");
+             object->direct_ok = FALSE;
+             object->direct_refusals++;
+@@ -4777,11 +4801,9 @@ static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_
+         return TRUE;
+     }
+     error = vm_last_error();
++    if (timeout_ms == 0 && error == ERROR_SEM_TIMEOUT)
++        return FALSE;
+     failed_ms = decoder_qpc_ms(t0, decoder_qpc_now());
+-    /* Whatever the reason: nothing may stay checked out.  A failed MAP_FRAME
+-     * dequeued no buffer, but a previous release may have failed and the driver
+-     * answers INVALID_DEVICE_STATE when nothing is mapped, so this is a cheap
+-     * proof rather than a guess (see decoder_release_stray_frame). */
+     decoder_release_stray_frame(object);
+     if (error == ERROR_SEM_TIMEOUT) {
+         object->direct_timeouts++;
+@@ -4820,6 +4842,10 @@ static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_
+     return FALSE;
+ }
+ 
++static BOOL decoder_try_direct_frame(VIRTIO_WDDM_VideoDecoder *object, VM_FRAME_INFO *info) {
++    return decoder_try_direct_frame_ex(object, info, 1000u);
++}
++
+ /* CONCURRENT-MAPPING (2026-10-25): how many times the same capture-buffer index
+  * may be retried before the route is given up.  A driver refusal that persists
+  * across three pictures is not transient. */
+@@ -8827,6 +8853,224 @@ static void decoder_unregister_live(VIRTIO_WDDM_VideoDecoder *object) {
+     LeaveCriticalSection(&g_video_decoders_lock);
+ }
+ 
++static void decoder_defer_discard(VIRTIO_WDDM_VideoDecoder *object) {
++    UINT i;
++    if (!object || object->defer_count == 0)
++        return;
++    for (i = 0; i < object->defer_count; i++) {
++        UINT idx = (object->defer_head + i) % VIRTIO_WDDM_DEFER_MAX;
++        if (object->defer_ring[idx].texture) {
++            object->defer_ring[idx].texture->lpVtbl->Release(object->defer_ring[idx].texture);
++            object->defer_ring[idx].texture = NULL;
++        }
++    }
++    object->defer_head = 0;
++    object->defer_count = 0;
++}
++
++static BOOL decoder_defer_allowed(VIRTIO_WDDM_VideoDecoder *object) {
++    if (!object || !object->session || !object->device || object->pipeline)
++        return FALSE;
++    if (object->codec == VIRTIO_WDDM_CODEC_VP9)
++        return FALSE;
++    /* Let frame 0 run serially so capture_count and owned_attach are settled. */
++    if (object->frames == 0 || !object->direct_ok || object->capture_count < 4u)
++        return FALSE;
++    if (!object->defer_checked) {
++        char val[16];
++        DWORD n = GetEnvironmentVariableA("VIRTIO_WDDM_DEFER", val, (DWORD)sizeof(val));
++        object->defer_checked = TRUE;
++        object->defer_enabled = TRUE;
++        if (n > 0 && n < (DWORD)sizeof(val) &&
++            (val[0] == '0' || val[0] == 'n' || val[0] == 'N' || val[0] == 'o' || val[0] == 'O')) {
++            object->defer_enabled = FALSE;
++        }
++        /* Keep at least 2 capture buffers free for the host decoder queue. */
++        object->defer_max_inflight = object->capture_count > 2u ? (object->capture_count - 2u) : 1u;
++        if (object->defer_max_inflight > 4u)
++            object->defer_max_inflight = 4u;
++        INFO("decoder_defer: %s (codec=%s capture=%u max_inflight=%u owned=%d)",
++             object->defer_enabled ? "ARMED" : "disabled by env",
++             decoder_codec_name(object->codec), object->capture_count,
++             object->defer_max_inflight, (int)object->owned_attached);
++    }
++    return object->defer_enabled;
++}
++
++/* Drain the oldest deferred frame from the host and upload it into its target
++ * subresource.  Returns:
++ *   1  if a frame was drained and uploaded
++ *   0  if timeout_ms==0 and the frame is not ready yet (no error)
++ *  -1  on error (caller should treat as decode/sync failure) */
++static int decoder_defer_drain_one(VIRTIO_WDDM_VideoDecoder *object, UINT timeout_ms,
++                                   double *wait_ms_out, double *up_ms_out) {
++    UINT idx;
++    ID3D11Resource *target_texture;
++    DXGI_FORMAT dst_format;
++    UINT subresource, target_w, target_h, target_array, target_mips;
++    VM_FRAME_INFO info;
++    LONGLONG g0, g1, u0, u1;
++    BOOL host_p010, dst_p010;
++    UINT row_bytes, stride, upload_stride, upload_fourcc;
++    CONST UINT8 *frame_src, *upload_src;
++    UINT64 frame_readable, read_need;
++    HRESULT hr;
++
++    if (wait_ms_out) *wait_ms_out = 0.0;
++    if (up_ms_out) *up_ms_out = 0.0;
++    if (!object || object->defer_count == 0 || !object->device)
++        return 0;
++
++    if (object->owned_attached)
++        decoder_owned_reap(object, object->owned_keep ? object->owned_keep : 2u, 100u);
++
++    memset(&info, 0, sizeof(info));
++    g0 = decoder_qpc_now();
++    if (!decoder_try_direct_frame_ex(object, &info, timeout_ms)) {
++        if (timeout_ms == 0 && vm_last_error() == ERROR_SEM_TIMEOUT)
++            return 0;
++        idx = object->defer_head;
++        if (object->defer_ring[idx].texture) {
++            object->defer_ring[idx].texture->lpVtbl->Release(object->defer_ring[idx].texture);
++            object->defer_ring[idx].texture = NULL;
++        }
++        object->defer_head = (object->defer_head + 1u) % VIRTIO_WDDM_DEFER_MAX;
++        object->defer_count--;
++        return -1;
++    }
++    g1 = decoder_qpc_now();
++    if (wait_ms_out) *wait_ms_out = decoder_qpc_ms(g0, g1);
++
++    idx = object->defer_head;
++    target_texture = object->defer_ring[idx].texture;
++    dst_format = object->defer_ring[idx].format;
++    subresource = object->defer_ring[idx].subresource;
++    target_w = object->defer_ring[idx].width;
++    target_h = object->defer_ring[idx].height;
++    target_array = object->defer_ring[idx].array_size;
++    target_mips = object->defer_ring[idx].mips;
++    object->defer_ring[idx].texture = NULL;
++    object->defer_head = (object->defer_head + 1u) % VIRTIO_WDDM_DEFER_MAX;
++    object->defer_count--;
++
++    frame_src = (CONST UINT8 *)(uintptr_t)object->direct_map.UserVa;
++    frame_readable = object->direct_map.MappedLength;
++    host_p010 = (info.FourCC == VIRTIO_WDDM_FOURCC_P010);
++    dst_p010 = (dst_format == DXGI_FORMAT_P010);
++    row_bytes = host_p010 ? info.Width * 2u : info.Width;
++    stride = info.Stride ? info.Stride : row_bytes;
++    if (stride < row_bytes) stride = row_bytes;
++    if ((UINT64)info.Size < (UINT64)stride * info.Height * 3u / 2u) stride = row_bytes;
++    read_need = (UINT64)stride * info.Height * 3u / 2u;
++
++    if (!target_texture || !decoder_output_format_supported(dst_format) ||
++        subresource >= (target_array ? target_array : 1u) * (target_mips ? target_mips : 1u) ||
++        read_need > (UINT64)info.Size || read_need > frame_readable) {
++        ERROR("decoder_defer_drain_one: invalid frame/target (%ux%u stride=%u sub=%u)",
++              info.Width, info.Height, stride, subresource);
++        decoder_drop_direct(object);
++        if (target_texture) target_texture->lpVtbl->Release(target_texture);
++        return -1;
++    }
++
++    if (host_p010 == dst_p010) {
++        upload_src = frame_src;
++        upload_stride = stride;
++        upload_fourcc = host_p010 ? VIRTIO_WDDM_FOURCC_P010 : VIRTIO_WDDM_FOURCC_NV12;
++    } else {
++        UINT conv_stride = dst_p010 ? info.Width * 2u : info.Width;
++        UINT64 conv_need = (UINT64)conv_stride * info.Height * 3u / 2u;
++        if (conv_need > 0x7FFFFFFFu ||
++            !decoder_reserve(&object->conv, &object->conv_cap, (UINT)conv_need) ||
++            !decoder_convert_420(frame_src, stride, host_p010, object->conv,
++                                 conv_stride, dst_p010, info.Width, info.Height)) {
++            decoder_drop_direct(object);
++            target_texture->lpVtbl->Release(target_texture);
++            return -1;
++        }
++        upload_src = object->conv;
++        upload_stride = conv_stride;
++        upload_fourcc = dst_p010 ? VIRTIO_WDDM_FOURCC_P010 : VIRTIO_WDDM_FOURCC_NV12;
++    }
++
++    u0 = decoder_qpc_now();
++    if (object->direct_active && (object->direct_map.Flags & VM_FRAME_MAP_FLAG_OWNED) &&
++        upload_src == frame_src && !host_p010) {
++        hr = virtio_wddm_dxvk_video_owned_copy(&object->owned_ring, object->device->base.pCtx1,
++                                               object->direct_map.Index, target_texture,
++                                               subresource, info.Width, info.Height);
++        if (SUCCEEDED(hr))
++            object->owned_frames++;
++    } else {
++        VIRTIO_WDDM_VideoUploadPool *up_pool =
++            (object->codec == VIRTIO_WDDM_CODEC_H264 || object->codec == VIRTIO_WDDM_CODEC_HEVC)
++                ? &object->upload_pool : NULL;
++        hr = virtio_wddm_dxvk_video_upload_frame(up_pool, object->device->base.pCtx1,
++                                                 target_texture, subresource,
++                                                 upload_src, info.Width, info.Height,
++                                                 upload_stride, upload_fourcc);
++    }
++    u1 = decoder_qpc_now();
++    if (up_ms_out) *up_ms_out = decoder_qpc_ms(u0, u1);
++
++    decoder_drop_direct(object);
++    target_texture->lpVtbl->Release(target_texture);
++    if (FAILED(hr)) {
++        ERROR("decoder_defer_drain_one: upload failed 0x%08lx (sub=%u)", (unsigned long)hr, subresource);
++        return -1;
++    }
++    object->frames++;
++    (void)target_w; (void)target_h;
++    return 1;
++}
++
++/* Synchronize any deferred frames up to and including (texture, subresource). */
++static HRESULT decoder_defer_sync(VIRTIO_WDDM_VideoDecoder *object, ID3D11Resource *texture,
++                                  UINT subresource, BOOL whole, BOOL nowait) {
++    INT last_match = -1;
++    UINT i;
++    if (!object || object->defer_count == 0 || !texture)
++        return S_OK;
++    for (i = 0; i < object->defer_count; i++) {
++        UINT idx = (object->defer_head + i) % VIRTIO_WDDM_DEFER_MAX;
++        if (object->defer_ring[idx].texture == texture &&
++            (whole || object->defer_ring[idx].subresource == subresource)) {
++            last_match = (INT)i;
++        }
++    }
++    if (last_match < 0)
++        return S_OK;
++    object->defer_sync_hits++;
++    for (i = 0; i <= (UINT)last_match; i++) {
++        int rc = decoder_defer_drain_one(object, nowait ? 0u : 1000u, NULL, NULL);
++        if (rc == 0)
++            return DXGI_ERROR_WAS_STILL_DRAWING;
++        if (rc < 0)
++            return E_FAIL;
++    }
++    return S_OK;
++}
++
++static void decoder_defer_perf_log(double ef_ms, double send_ms, double wait_ms, double up_ms,
++                                   UINT inflight, UINT drained, UINT w, UINT h) {
++    static UINT n, over16;
++    static double sum_ef, max_ef, sum_send, sum_wait, max_wait, sum_up;
++    n++;
++    sum_ef += ef_ms; if (ef_ms > max_ef) max_ef = ef_ms;
++    sum_send += send_ms;
++    sum_wait += wait_ms; if (wait_ms > max_wait) max_wait = wait_ms;
++    sum_up += up_ms;
++    if (ef_ms > 16.6) over16++;
++    if (n < 60u) return;
++    INFO("PERF60-DEFER %ux%u: endframe avg %.2f max %.2f ms (>16.6: %u) | send %.2f | "
++         "drain_wait avg %.2f max %.2f | upload %.2f | inflight=%u",
++         w, h, sum_ef / n, max_ef, over16, sum_send / n, sum_wait / n, max_wait, sum_up / n,
++         inflight);
++    n = over16 = 0;
++    sum_ef = max_ef = sum_send = sum_wait = max_wait = sum_up = 0.0;
++    (void)drained;
++}
++
+ static HRESULT decoder_texture_sync(void *texture, UINT subresource, BOOL whole) {
+     VIRTIO_WDDM_VideoDecoder *object;
+     HRESULT hr = S_OK;
+@@ -8838,6 +9082,11 @@ static HRESULT decoder_texture_sync(void *texture, UINT subresource, BOOL whole)
+     InitOnceExecuteOnce(&g_video_decoders_once, video_decoders_init, NULL, NULL);
+     EnterCriticalSection(&g_video_decoders_lock);
+     for (object = g_video_decoders; object; object = object->live_next) {
++        if (object->defer_count) {
++            hr = decoder_defer_sync(object, (ID3D11Resource *)texture, subresource, whole, FALSE);
++            if (FAILED(hr))
++                break;
++        }
+         if (!object->pipeline)
+             continue;
+         hr = pipeline_sync(object, (ID3D11Resource *)texture, subresource, whole);
+@@ -8927,6 +9176,10 @@ static HRESULT decoder_texture_sync_hook(void *texture, UINT subresource, BOOL w
+     InitOnceExecuteOnce(&g_video_decoders_once,video_decoders_init,NULL,NULL);
+     EnterCriticalSection(&g_video_decoders_lock);
+     for(o=g_video_decoders;o;o=o->live_next) {
++        if(o->defer_count) {
++            hr=decoder_defer_sync(o,(ID3D11Resource *)texture,subresource,whole,action==TR_READ_NOWAIT);
++            if(FAILED(hr)) break;
++        }
+         if(!o->pipeline) continue;
+         hr=o->pipeline->strict_read ? pipeline_strict_read(o,texture,subresource,whole,action==TR_READ_NOWAIT)
+                                     : pipeline_sync(o,texture,subresource,whole);
+@@ -12044,6 +12344,61 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+                                       TRUE, NULL))
+                 return; /* the failure is recorded; the next BeginFrame reports it */
+             pipeline_queued = TRUE;
++        } else if (decoder_defer_allowed(object)) {
++            /* DEFER-WAIT (fork patch 0009): keep OWNED-CAPTURE / direct_map intact,
++             * drain already-ready frames non-blockingly, send this AU now, and defer
++             * its host wait + upload until the texture is read (or ring fills). */
++            ID3D11Resource *dtex = resource->base.pResource;
++            UINT dmips = resource->base.MipLevels ? resource->base.MipLevels : 1u;
++            UINT dsub = view->mip_slice + view->first_array_slice * dmips;
++            double d_wait = 0.0, d_up = 0.0;
++            UINT drained = 0;
++
++            /* 1. If this exact subresource is still pending in the ring, drain up to it. */
++            if (FAILED(decoder_defer_sync(object, dtex, dsub, FALSE, FALSE))) {
++                decoder_fail_frame(object, E_FAIL);
++                return;
++            }
++            /* 2. Opportunistically reap any already-finished frames with 0 ms wait. */
++            while (object->defer_count > 0) {
++                double w1 = 0.0, u1 = 0.0;
++                int rc = decoder_defer_drain_one(object, 0u, &w1, &u1);
++                if (rc > 0) { d_wait += w1; d_up += u1; drained++; object->defer_endframe_drains++; continue; }
++                break;
++            }
++            /* 3. Enforce max_inflight cap so host CAPTURE buffers never starve. */
++            while (object->defer_count >= object->defer_max_inflight) {
++                double w1 = 0.0, u1 = 0.0;
++                int rc = decoder_defer_drain_one(object, 1000u, &w1, &u1);
++                d_wait += w1; d_up += u1;
++                if (rc < 0) { decoder_fail_frame(object, E_FAIL); return; }
++                drained++;
++                object->defer_endframe_drains++;
++            }
++            /* 4. Send this access unit (~0.03 ms) and enqueue its upload target. */
++            memset(&timing, 0, sizeof(timing));
++            if (!decoder_send_unit(object, send_data, send_size, width, height, &timing, NULL, NULL))
++                return;
++            {
++                UINT tail = (object->defer_head + object->defer_count) % VIRTIO_WDDM_DEFER_MAX;
++                dtex->lpVtbl->AddRef(dtex);
++                object->defer_ring[tail].texture = dtex;
++                object->defer_ring[tail].format = (DXGI_FORMAT)resource->base.Format;
++                object->defer_ring[tail].subresource = dsub;
++                object->defer_ring[tail].width = resource->base.Width;
++                object->defer_ring[tail].height = resource->base.Height;
++                object->defer_ring[tail].array_size = resource->base.ArraySize;
++                object->defer_ring[tail].mips = dmips;
++                object->defer_ring[tail].view_mip = view->mip_slice;
++                object->defer_ring[tail].view_slice = view->first_array_slice;
++                object->defer_ring[tail].send_qpc = timing.start_qpc;
++                object->defer_ring[tail].send_ms = timing.send_ms;
++                object->defer_count++;
++            }
++            decoder_defer_perf_log(decoder_qpc_ms(t_ef0, decoder_qpc_now()),
++                                   timing.send_ms, d_wait, d_up,
++                                   object->defer_count, drained, width, height);
++            return;
+         } else {
+             if (!decoder_decode_unit(object, send_data, send_size, width, height,
+                                      &timing, &info))
