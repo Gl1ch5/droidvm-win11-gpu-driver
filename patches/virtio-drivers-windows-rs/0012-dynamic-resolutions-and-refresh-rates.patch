@@ -1,0 +1,343 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index f00abb5..e3a5f34 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1718,11 +1718,13 @@ impl Adapter {
+         let display_modes = chan.get_display_info()?;
+         crate::bringup::record("StartStage", 11);
+ 
+-        let mut rects = [commands::Rect { width: 0, height: 0, x: 0, y: 0}; 16];
++        let rect_widths = [const { AtomicU32::new(0) }; 16];
++        let rect_heights = [const { AtomicU32::new(0) }; 16];
+         let mut flipq = [const { None }; 16];
+         let addrs = [const { AtomicU64::new(0) }; 16];
+         let vsync_enabled = AtomicBool::new(false);
+-        let mut refresh_rates = [0u32; 16];
++        let refresh_rates = [const { AtomicU32::new(0) }; 16];
++        let mut max_rate: u32 = 0;
+         //let addrs = [const { (AtomicU64::new(0), AtomicPtr::new(null_mut())) }; 16];
+ 
+         for scanout in 0..(num_scanouts as usize) {
+@@ -1730,13 +1732,16 @@ impl Adapter {
+             let _ = map_virtio_error!(edid.preferred_resolution())?;
+ 
+             let info = VidPnOutput::new(display_modes[scanout], edid);
+-            refresh_rates[scanout] = info.modes[0].refresh_rate;
++            let hz = info.modes[0].refresh_rate;
++            refresh_rates[scanout].store(hz, Ordering::Relaxed);
++            max_rate = max_rate.max(hz);
+ 
+             debug!("scanout {}: {:?}", scanout, info);
+             for (i, mode) in info.modes.iter().enumerate() {
+                 debug!("mode {}: {:?}", i, mode);
+             }
+-            rects[scanout] = info.rect;
++            rect_widths[scanout].store(info.rect.width, Ordering::Relaxed);
++            rect_heights[scanout].store(info.rect.height, Ordering::Relaxed);
+             flipq[scanout] = Some(info.flipq.clone());
+             state.outputs[scanout] = Some(info);
+         }
+@@ -1763,10 +1768,11 @@ impl Adapter {
+ 
+         let flip_timer = FlipTimer::try_new(FlipTimerContext {
+             connected_targets: AtomicU32::new(Self::connected_target_mask(&display_modes)),
+-            timer_rate: refresh_rates.iter().copied().max().unwrap_or(60).max(1) as u8,
++            timer_rate: (if max_rate == 0 { 60 } else { max_rate }).clamp(1, 240) as u8,
+             refresh_rates,
+             refresh_phases: [const { AtomicU64::new(0) }; 16],
+-            rects,
++            rect_widths,
++            rect_heights,
+             addrs,
+             flipq,
+             vsync_enabled,
+@@ -3560,7 +3566,7 @@ impl Adapter {
+ 
+             *child = unsafe { zeroed() };
+ 
+-            let is_internal_panel = is_post_display && i == 0;
++            let is_internal_panel = i == 0;
+             child.ChildDeviceType = DXGK_CHILD_DEVICE_TYPE::TypeVideoOutput;
+             child.ChildCapabilities.HpdAwareness = if is_internal_panel {
+                 DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessAlwaysConnected
+@@ -3867,6 +3873,7 @@ impl Adapter {
+         debug!("{}: num paths for source {}: {}", function!(), commit.AffectedVidPnSourceId, num_paths_for_source);
+ 
+         let mut targets = SmallVec::new();
++        let mut timer_updates: SmallVec<[(usize, u32, u32, u32); 4]> = SmallVec::new();
+         for path in 0..num_paths_for_source {
+             let target = topology.enum_path_targets_from_source(commit.AffectedVidPnSourceId, path).inspect_err(|e|
+                 error!("{}: failed to get path target {} for source {}: {:?}", function!(), path, commit.AffectedVidPnSourceId, e)
+@@ -3881,19 +3888,45 @@ impl Adapter {
+                 error!("{}: invalid path info for source {}, target {}: {:?}", function!(), commit.AffectedVidPnSourceId, target, e)
+             )?;
+ 
++            let target_hz = vidpn.acquire_target_mode_set_autorelease(target)
++                .ok()
++                .and_then(|tms| tms.acquire_pinned_mode_info_autorelease().ok().flatten())
++                .and_then(|tm| {
++                    let num = tm.VideoSignalInfo.VSyncFreq.Numerator;
++                    let den = tm.VideoSignalInfo.VSyncFreq.Denominator;
++                    if den > 0 && num > 0 { Some((num + den / 2) / den) } else { None }
++                });
++
+             targets.push(target);
+             let output = state.outputs[target as usize].as_mut().ok_or(STATUS::GRAPHICS_INVALID_VIDEO_PRESENT_TARGET)?;
+ 
+-            let Some(current_mode) = output.modes.iter().position(|mode| mode.width == width && mode.height == height) else {
+-                error!("{}: mode {}x{} does not exist on target {}", function!(), width, height, target);
++            let Some(current_mode) = target_hz
++                .and_then(|hz| output.modes.iter().position(|mode| mode.width == width && mode.height == height && mode.refresh_rate == hz))
++                .or_else(|| output.modes.iter().position(|mode| mode.width == width && mode.height == height))
++            else {
++                error!("{}: mode {}x{}@{:?}Hz does not exist on target {}", function!(), width, height, target_hz, target);
+                 return Err(NtStatus(STATUS::GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE));
+             };
+ 
++            let chosen = output.modes[current_mode];
+             output.current_mode = Some(current_mode);
++            output.rect = commands::Rect { x: 0, y: 0, width: chosen.width, height: chosen.height };
++            timer_updates.push((target as usize, chosen.width, chosen.height, chosen.refresh_rate));
+         }
+ 
+         state.source_target_map[commit.AffectedVidPnSourceId as usize] = targets;
+ 
++        if let Some(flip_timer) = self.flip_timer.as_ref() {
++            for (tgt, w, h, hz) in timer_updates {
++                if tgt < 16 {
++                    flip_timer.inner.rect_widths[tgt].store(w, Ordering::Release);
++                    flip_timer.inner.rect_heights[tgt].store(h, Ordering::Release);
++                    flip_timer.inner.refresh_rates[tgt].store(hz.max(1), Ordering::Release);
++                    flip_timer.inner.refresh_phases[tgt].store(0, Ordering::Relaxed);
++                }
++            }
++        }
++
+         Ok(())
+     }
+ 
+@@ -3911,6 +3944,7 @@ impl Adapter {
+         for s in 0..state.source_target_map.len() {
+             state.source_target_map[s].clear();
+         }
++        let mut timer_updates: SmallVec<[(usize, u32, u32, u32); 4]> = SmallVec::new();
+         let mut path_iter = VidPnPathInfoIter::new(&topology)?;
+         while let Some(path) = path_iter.try_next()? {
+             let src = path.VidPnSourceId as usize;
+@@ -3918,18 +3952,42 @@ impl Adapter {
+             if src >= state.source_target_map.len() || tgt >= state.outputs.len() {
+                 continue;
+             }
++            let target_hz = vidpn.acquire_target_mode_set_autorelease(path.VidPnTargetId)
++                .ok()
++                .and_then(|tms| tms.acquire_pinned_mode_info_autorelease().ok().flatten())
++                .and_then(|tm| {
++                    let num = tm.VideoSignalInfo.VSyncFreq.Numerator;
++                    let den = tm.VideoSignalInfo.VSyncFreq.Denominator;
++                    if den > 0 && num > 0 { Some((num + den / 2) / den) } else { None }
++                });
+             if let Ok(source_mode_set) = vidpn.acquire_source_mode_set_autorelease(path.VidPnSourceId) {
+                 if let Ok(Some(pinned)) = source_mode_set.acquire_pinned_mode_info_autorelease() {
+                     let (w, h) = unsafe { (pinned.Format.Graphics.PrimSurfSize.cx, pinned.Format.Graphics.PrimSurfSize.cy) };
+                     if let Some(output) = state.outputs[tgt].as_mut() {
+-                        if let Some(pos) = output.modes.iter().position(|m| m.width == w && m.height == h) {
++                        let pos = target_hz
++                            .and_then(|hz| output.modes.iter().position(|m| m.width == w && m.height == h && m.refresh_rate == hz))
++                            .or_else(|| output.modes.iter().position(|m| m.width == w && m.height == h));
++                        if let Some(pos) = pos {
++                            let chosen = output.modes[pos];
+                             output.current_mode = Some(pos);
++                            output.rect = commands::Rect { x: 0, y: 0, width: chosen.width, height: chosen.height };
++                            timer_updates.push((tgt, chosen.width, chosen.height, chosen.refresh_rate));
+                         }
+                     }
+                 }
+             }
+             state.source_target_map[src].push(path.VidPnTargetId);
+         }
++        if let Some(flip_timer) = self.flip_timer.as_ref() {
++            for (tgt, w, h, hz) in timer_updates {
++                if tgt < 16 {
++                    flip_timer.inner.rect_widths[tgt].store(w, Ordering::Release);
++                    flip_timer.inner.rect_heights[tgt].store(h, Ordering::Release);
++                    flip_timer.inner.refresh_rates[tgt].store(hz.max(1), Ordering::Release);
++                    flip_timer.inner.refresh_phases[tgt].store(0, Ordering::Relaxed);
++                }
++            }
++        }
+         Ok(())
+     }
+ 
+@@ -3973,7 +4031,13 @@ impl Adapter {
+                     debug!("{}: creating new source modeset", function!());
+                     let source_mode_set = vidpn.create_new_source_mode_set_autorelease(path.VidPnSourceId)?;
+ 
++                    let mut seen_res: SmallVec<[(u32, u32); 32]> = SmallVec::new();
+                     for mode in output.modes.iter() {
++                        let res = (mode.width, mode.height);
++                        if seen_res.contains(&res) {
++                            continue;
++                        }
++                        seen_res.push(res);
+                         debug!("{}: creating new mode: {:?}", function!(), mode);
+ 
+                         for pixel_format in SUPPORTED_SOURCE_FORMATS {
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index cc44474..19d8c74 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -998,10 +998,11 @@ impl MonitorMode {
+ 
+ pub struct FlipTimerContext {
+     pub connected_targets: AtomicU32,
+-    pub refresh_rates: [u32; 16],
++    pub refresh_rates: [AtomicU32; 16],
+     pub refresh_phases: [AtomicU64; 16],
+     pub timer_rate: u8,
+-    pub rects: [commands::Rect; 16],
++    pub rect_widths: [AtomicU32; 16],
++    pub rect_heights: [AtomicU32; 16],
+     pub addrs: [AtomicU64; 16],
+     //pub addrs: [(AtomicU64, AtomicPtr<Allocation>); 16],
+     pub flipq: [Option<Arc<ArrayQueue<(Weak<Allocation>, u64)>>>; 16],
+@@ -1023,11 +1024,11 @@ impl FlipTimerContext {
+ 
+             // A shared timer ticks at the fastest output rate. Slower outputs
+             // retain their own average cadence instead of receiving extra VSyncs.
+-            let phase = self.refresh_phases[i].load(Ordering::Relaxed)
+-                + self.refresh_rates[i] as u64;
++            let target_hz = self.refresh_rates[i].load(Ordering::Relaxed).max(1) as u64;
++            let phase = self.refresh_phases[i].load(Ordering::Relaxed) + target_hz;
+             let due = phase >= self.timer_rate as u64;
+             self.refresh_phases[i].store(
+-                if due { phase - self.timer_rate as u64 } else { phase },
++                if due { phase.saturating_sub(self.timer_rate as u64) } else { phase },
+                 Ordering::Relaxed,
+             );
+             if !due { continue; }
+@@ -1092,28 +1093,43 @@ impl FlipTimerContext {
+ 
+             //let _ = wdk::wdm::ke_delay_execution_thread(wdk::wdm::NtTime::relative_ms(10));
+ 
+-            match alloc.resource() {
+-                VirtioResource::Sysmem { .. } => {}
+-                VirtioResource::_3D { .. } => {
+-                    let _ = self.chan.set_scanout(self.rects[i], i as u32, res_id).inspect_err(|e|
++            let scanout_rect = match alloc.resource() {
++                VirtioResource::Sysmem { .. } => None,
++                VirtioResource::_3D { width, height, .. } => {
++                    let rect = commands::Rect {
++                        x: 0,
++                        y: 0,
++                        width: if *width > 0 { *width } else { self.rect_widths[i].load(Ordering::Acquire) },
++                        height: if *height > 0 { *height } else { self.rect_heights[i].load(Ordering::Acquire) },
++                    };
++                    let _ = self.chan.set_scanout(rect, i as u32, res_id).inspect_err(|e|
+                         error!("{}: failed to set scanout: {:?}", function!(), e)
+                     );
++                    Some(rect)
+                 },
+                 VirtioResource::Blob { info, .. } => {
+                     let Some(info) = *info.read() else {
+                         error!("{}: allocation {:?} does not have blob info yet", function!(), alloc);
+                         continue;
+                     };
+-
+-                    let _ = self.chan.set_scanout_blob(self.rects[i], i as u32, res_id, info).inspect_err(|e|
++                    let rect = commands::Rect {
++                        x: 0,
++                        y: 0,
++                        width: if info.width > 0 { info.width } else { self.rect_widths[i].load(Ordering::Acquire) },
++                        height: if info.height > 0 { info.height } else { self.rect_heights[i].load(Ordering::Acquire) },
++                    };
++                    let _ = self.chan.set_scanout_blob(rect, i as u32, res_id, info).inspect_err(|e|
+                         error!("{}: failed to set scanout: {:?}", function!(), e)
+                     );
++                    Some(rect)
+                 },
+-            }
++            };
+ 
+-            let _ = self.chan.resource_flush(res_id, self.rects[i]).inspect_err(|e|
+-                error!("{}: failed to flush resource: {:?}", function!(), e)
+-            );
++            if let Some(rect) = scanout_rect {
++                let _ = self.chan.resource_flush(res_id, rect).inspect_err(|e|
++                    error!("{}: failed to flush resource: {:?}", function!(), e)
++                );
++            }
+ 
+             scanout_sent = true;
+         }
+@@ -1440,23 +1456,55 @@ impl VidPnOutput {
+             (info.rect.width, info.rect.height)
+         };
+ 
+-        // The virtual scanout keeps the host cadence when scaling resolutions.
+-        let refresh_rate = edid.preferred_refresh_rate()
++        // Advertise dynamic refresh rates capped at the host-configured EDID refresh rate
++        // (e.g. 120 Hz -> 120/90/60/30, 90 Hz -> 90/60/30, 60 Hz -> 60/30, 144 Hz -> 144/120/90/60/30).
++        let max_hz = edid.preferred_refresh_rate()
+             .filter(|hz| (24..=240).contains(hz)).unwrap_or(60);
+-        let modes = [MonitorMode { width: preferred.0, height: preferred.1, refresh_rate }]
+-            .into_iter()
+-            .chain(edid
+-                .standard_timings()
+-                .iter()
+-                .filter_map(|resolution|
+-                    if *resolution != preferred {
+-                        Some(MonitorMode { width: resolution.0, height: resolution.1, refresh_rate })
+-                    } else {
+-                        None
+-                    }
+-                )
+-            )
+-            .collect();
++        let mut hz_list: Vec<u32> = Vec::new();
++        hz_list.push(max_hz);
++        for &hz in &[120u32, 90, 60, 30] {
++            if hz < max_hz && !hz_list.contains(&hz) {
++                hz_list.push(hz);
++            }
++        }
++
++        // Build dynamic resolution list: host native preferred resolution always first,
++        // followed by native-aspect scaled steps (75%, 50%), standard PC/mobile resolutions,
++        // and any extra EDID standard timings.
++        const STANDARD_RESOLUTIONS: &[(u32, u32)] = &[
++            (2560, 1600), (2560, 1440), (2560, 1080),
++            (1920, 1200), (1920, 1080),
++            (1680, 1050), (1600, 1200), (1600, 900),
++            (1440, 900), (1400, 1050), (1366, 768),
++            (1280, 1024), (1280, 960), (1280, 800), (1280, 720),
++            (1024, 768), (800, 600),
++        ];
++        let mut resolutions: Vec<(u32, u32)> = Vec::new();
++        resolutions.push(preferred);
++        for &(num, den) in &[(3u32, 4u32), (1u32, 2u32)] {
++            let sw = ((preferred.0 * num) / den) & !7;
++            let sh = ((preferred.1 * num) / den) & !7;
++            if sw >= 640 && sh >= 480 && !resolutions.contains(&(sw, sh)) {
++                resolutions.push((sw, sh));
++            }
++        }
++        for &res in STANDARD_RESOLUTIONS {
++            if !resolutions.contains(&res) {
++                resolutions.push(res);
++            }
++        }
++        for &res in edid.standard_timings() {
++            if res.0 >= 640 && res.1 >= 480 && !resolutions.contains(&res) {
++                resolutions.push(res);
++            }
++        }
++
++        let mut modes = Vec::with_capacity(resolutions.len() * hz_list.len());
++        for (width, height) in resolutions {
++            for &refresh_rate in &hz_list {
++                modes.push(MonitorMode { width, height, refresh_rate });
++            }
++        }
+ 
+         let flipq = Arc::new(ArrayQueue::new(128));
+ 
