@@ -23,7 +23,7 @@ index 34326b8..9f41c02 100644
 +}
 +
 +#[link(name = "ntoskrnl")]
-+extern "system" {
++unsafe extern "system" {
 +    fn ZwCreateFile(
 +        file_handle: *mut PVOID,
 +        desired_access: u32,

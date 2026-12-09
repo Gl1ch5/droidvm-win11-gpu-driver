@@ -1,0 +1,192 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 9200b8d..dc3ecce 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1993,10 +1993,11 @@ impl Adapter {
+         // DXGKQAITYPE_WDDMDEVICECAPS (29) may be queried after AddDevice and before StartDevice.
+         if query_info.Type == DXGK_QUERYADAPTERINFOTYPE(29) {
+             if !query_info.pOutputData.is_null() && query_info.OutputDataSize >= size_of::<DXGK_WDDMVERSION>() as u32 {
+-                let ver = if crate::WDDM24_ENABLED.load(Ordering::Relaxed) {
+-                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4
+-                } else {
+-                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2
++                let ver = match crate::WDDM_VERSION.load(Ordering::Relaxed) {
++                    30 => DXGK_WDDMVERSION::DXGKDDI_WDDMv3_0,
++                    29 => DXGK_WDDMVERSION::DXGKDDI_WDDMv2_9,
++                    24 => DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4,
++                    _ => DXGK_WDDMVERSION::DXGKDDI_WDDMv2,
+                 };
+                 unsafe { core::ptr::write_unaligned(query_info.pOutputData as *mut DXGK_WDDMVERSION, ver); }
+                 return Ok(());
+@@ -2029,10 +2030,11 @@ impl Adapter {
+ 
+                 // TODO: choose v2/v1.3 dynamically based on the OS version
+                 // Or maybe add a feature flag to build either WDDM1 or WDDM2 driver
+-                driver_caps.WDDMVersion = if crate::WDDM24_ENABLED.load(Ordering::Relaxed) {
+-                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4
+-                } else {
+-                    DXGK_WDDMVERSION::DXGKDDI_WDDMv2
++                driver_caps.WDDMVersion = match crate::WDDM_VERSION.load(Ordering::Relaxed) {
++                    30 => DXGK_WDDMVERSION::DXGKDDI_WDDMv3_0,
++                    29 => DXGK_WDDMVERSION::DXGKDDI_WDDMv2_9,
++                    24 => DXGK_WDDMVERSION::DXGKDDI_WDDMv2_4,
++                    _ => DXGK_WDDMVERSION::DXGKDDI_WDDMv2,
+                 };
+                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv2_3;
+                 //driver_caps.WDDMVersion = DXGK_WDDMVERSION::DXGKDDI_WDDMv1_3;
+@@ -2191,6 +2193,11 @@ impl Adapter {
+             DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION => {
+                 let display_caps_ext = check_buffer_size!(query_info.pOutputData, query_info.OutputDataSize, DXGK_DISPLAY_DRIVERCAPS_EXTENSION)?;
+                 *display_caps_ext = unsafe { zeroed() };
++                if crate::WDDM_VERSION.load(Ordering::Relaxed) >= 29 {
++                    unsafe {
++                        display_caps_ext.__bindgen_anon_1.__bindgen_anon_1.set_VirtualRefreshRateSupport(1);
++                    }
++                }
+                 Ok(())
+             }
+             //DXGK_QUERYADAPTERINFOTYPE::DXGKQAITYPE_PHYSICALADAPTERCAPS => {
+@@ -3884,10 +3891,10 @@ impl Adapter {
+ 
+             mode_info.Origin = D3DKMDT_MONITOR_CAPABILITIES_ORIGIN::D3DKMDT_MCO_DRIVER;
+             mode_info.ColorBasis = D3DKMDT_COLOR_BASIS::D3DKMDT_CB_SRGB;
+-            mode_info.ColorCoeffDynamicRanges.FirstChannel = 8;
+-            mode_info.ColorCoeffDynamicRanges.SecondChannel = 8;
+-            mode_info.ColorCoeffDynamicRanges.ThirdChannel = 8;
+-            mode_info.ColorCoeffDynamicRanges.FourthChannel = 8;
++            mode_info.ColorCoeffDynamicRanges.FirstChannel = 10;
++            mode_info.ColorCoeffDynamicRanges.SecondChannel = 10;
++            mode_info.ColorCoeffDynamicRanges.ThirdChannel = 10;
++            mode_info.ColorCoeffDynamicRanges.FourthChannel = 0;
+             mode_info.Preference = if i == 0 {
+                 D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_PREFERRED
+             } else {
+@@ -4333,10 +4340,14 @@ impl Adapter {
+                             D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
+                         };
+ 
+-                        unsafe {
+-                            // WDDM 2.2+: WireFormatAndPreference = Preference (bits 0..1) | Rgb (bits 2..7, 0x02 = 8 bpc)
+-                            mode_info.__bindgen_anon_1.WireFormatAndPreference.Value =
+-                                ((preference.0 as u32) & 0x3) | (0x02 << 2);
++                        // WDDM 2.2+: WireFormatAndPreference = Preference (bits 0..1) | Rgb (bits 2..7)
++                        // Advertise 10 bpc RGB (0x04) so Windows enables 10-bit output depth while
++                        // desktop surfaces remain compatible with host scanout.
++                        mode_info.__bindgen_anon_1.WireFormatAndPreference.Value =
++                            ((preference.0 as u32) & 0x3) | (0x04 << 2);
++                        if crate::WDDM_VERSION.load(Ordering::Relaxed) >= 29 {
++                            let min_hz = if mode.refresh_rate >= 48 { 24 } else { mode.refresh_rate };
++                            mode_info.MinimumVSyncFreq = (min_hz, 1).into();
+                         }
+ 
+                         target_mode_set.add_mode_autorelease(mode_info)?;
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+index 138352e..cb9d2b0 100644
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -154,7 +154,7 @@ const BUILD_DATE:    &'static str = env!("BUILD_DATE");
+ #[global_allocator]
+ static GLOBAL_ALLOC: WdkAllocator = WdkAllocator;
+ 
+-pub(crate) static WDDM24_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++pub(crate) static WDDM_VERSION: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(20);
+ 
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn driver_entry(
+@@ -173,7 +173,7 @@ pub unsafe extern "C" fn driver_entry(
+     const _: () = assert!(size_of::<DXGK_DRIVERCAPS>() >= 0x240);
+ 
+     let mut initial_data : DRIVER_INITIALIZATION_DATA = unsafe { zeroed() };
+-    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4;
++    initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM3_0;
+ 
+     initial_data.DxgkDdiAddDevice = Some(add_device);
+     initial_data.DxgkDdiStartDevice = Some(start_device);
+@@ -288,15 +288,29 @@ pub unsafe extern "C" fn driver_entry(
+ 
+     let mut status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
+     if status.is_success() {
+-        WDDM24_ENABLED.store(true, Ordering::Relaxed);
++        WDDM_VERSION.store(30, Ordering::Relaxed);
+     } else {
+-        warn!("WDDM 2.4 DxgkInitialize failed ({:x?}), falling back to WDDM 2.0", status);
+-        initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++        warn!("WDDM 3.0 DxgkInitialize failed ({:x?}), falling back to WDDM 2.9", status);
++        initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_9;
+         status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
+-        WDDM24_ENABLED.store(false, Ordering::Relaxed);
++        if status.is_success() {
++            WDDM_VERSION.store(29, Ordering::Relaxed);
++        } else {
++            warn!("WDDM 2.9 DxgkInitialize failed ({:x?}), falling back to WDDM 2.4", status);
++            initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_4;
++            status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++            if status.is_success() {
++                WDDM_VERSION.store(24, Ordering::Relaxed);
++            } else {
++                warn!("WDDM 2.4 DxgkInitialize failed ({:x?}), falling back to WDDM 2.0", status);
++                initial_data.Version = DXGKDDI_INTERFACE_VERSION_WDDM2_0;
++                status = NtStatus::from(unsafe { DxgkInitialize(driver, registry_path, &mut initial_data) });
++                WDDM_VERSION.store(20, Ordering::Relaxed);
++            }
++        }
+     }
+     bringup::record("DxgkInitializeStatus", status.0.to_u32());
+-    bringup::record("Wddm24Enabled", WDDM24_ENABLED.load(Ordering::Relaxed) as u32);
++    bringup::record("WddmVersion", WDDM_VERSION.load(Ordering::Relaxed));
+ 
+     if !status.is_success() {
+         error!("failed to initialize: {:x?}", status);
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 7865768..31ecc6b 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -1450,7 +1450,7 @@ pub struct VidPnOutput {
+ }
+ 
+ impl VidPnOutput {
+-    pub fn new(info: commands::DisplayOne, edid: Box<Edid>) -> Self {
++    pub fn new(info: commands::DisplayOne, mut edid: Box<Edid>) -> Self {
+         let preferred = if info.rect.width < 640 || info.rect.height < 480 {
+             edid.preferred_resolution().unwrap()
+         } else {
+@@ -1461,6 +1461,26 @@ impl VidPnOutput {
+         // (e.g. 120 Hz -> 120/90/75/60/48/30/24, 60 Hz -> 60/48/30/24, 144 Hz -> 144/120/90/75/60/48/30/24).
+         let max_hz = edid.preferred_refresh_rate()
+             .filter(|hz| (24..=240).contains(hz)).unwrap_or(60);
++
++        // Enhance virtual EDID 1.4 block for 10-bit color depth and VRR/DRR range limits:
++        // - Byte 20 = 0xB5: Digital input, 10 bits per primary color, DisplayPort
++        // - Byte 24 |= 0x01: Continuous frequency support (required for range limits / VRR)
++        // - Block 2 (bytes 90..108): Display Range Limits (0xFD) declaring 24..max_hz Hz
++        if (edid.size as usize) >= 128 {
++            edid.data[20] = 0xB5;
++            edid.data[24] |= 0x01;
++            if edid.data[90..108].iter().all(|&b| b == 0) {
++                let min_v = 24u32.min(max_hz) as u8;
++                let max_v = max_hz.clamp(24, 255) as u8;
++                edid.data[90..108].copy_from_slice(&[
++                    0x00, 0x00, 0x00, 0xFD, 0x00,
++                    min_v, max_v, 30, 255, 60,
++                    0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
++                ]);
++            }
++            let sum: u8 = edid.data[..127].iter().copied().fold(0u8, u8::wrapping_add);
++            edid.data[127] = 0u8.wrapping_sub(sum);
++        }
+         let mut hz_list: Vec<u32> = Vec::new();
+         hz_list.push(max_hz);
+         for &hz in &[165u32, 144, 120, 90, 75, 60, 48, 30, 24] {
+diff --git a/util/ewdk/src/lib.rs b/util/ewdk/src/lib.rs
+index 049c79a..e958afd 100644
+--- a/util/ewdk/src/lib.rs
++++ b/util/ewdk/src/lib.rs
+@@ -105,7 +105,7 @@ pub fn ewdk() -> EwdkConfig {
+     ewdk_config
+ }
+ 
+-const DXGKDDI_INTERFACE_VERSION: &'static str = "DXGKDDI_INTERFACE_VERSION_WDDM2_4";
++const DXGKDDI_INTERFACE_VERSION: &'static str = "DXGKDDI_INTERFACE_VERSION_WDDM3_0";
+ 
+ pub fn ewdk_cc() -> cc::Build {
+     let ewdk_config = ewdk();
