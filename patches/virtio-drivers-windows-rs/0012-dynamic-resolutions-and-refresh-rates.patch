@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index f00abb5..e3a5f34 100644
+index f00abb5..5506813 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -1718,11 +1718,13 @@ impl Adapter {
@@ -74,8 +74,8 @@ index f00abb5..e3a5f34 100644
  
 +            let target_hz = vidpn.acquire_target_mode_set_autorelease(target)
 +                .ok()
-+                .and_then(|tms| tms.acquire_pinned_mode_info_autorelease().ok().flatten())
-+                .and_then(|tm| {
++                .and_then(|tms| {
++                    let tm = tms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
 +                    let num = tm.VideoSignalInfo.VSyncFreq.Numerator;
 +                    let den = tm.VideoSignalInfo.VSyncFreq.Denominator;
 +                    if den > 0 && num > 0 { Some((num + den / 2) / den) } else { None }
@@ -130,8 +130,8 @@ index f00abb5..e3a5f34 100644
              }
 +            let target_hz = vidpn.acquire_target_mode_set_autorelease(path.VidPnTargetId)
 +                .ok()
-+                .and_then(|tms| tms.acquire_pinned_mode_info_autorelease().ok().flatten())
-+                .and_then(|tm| {
++                .and_then(|tms| {
++                    let tm = tms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
 +                    let num = tm.VideoSignalInfo.VSyncFreq.Numerator;
 +                    let den = tm.VideoSignalInfo.VSyncFreq.Denominator;
 +                    if den > 0 && num > 0 { Some((num + den / 2) / den) } else { None }
@@ -183,7 +183,7 @@ index f00abb5..e3a5f34 100644
  
                          for pixel_format in SUPPORTED_SOURCE_FORMATS {
 diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
-index cc44474..19d8c74 100644
+index cc44474..ed2fbe1 100644
 --- a/gpu-wddm/src/vidpn.rs
 +++ b/gpu-wddm/src/vidpn.rs
 @@ -998,10 +998,11 @@ impl MonitorMode {
@@ -326,7 +326,7 @@ index cc44474..19d8c74 100644
 +                resolutions.push(res);
 +            }
 +        }
-+        for &res in edid.standard_timings() {
++        for res in edid.standard_timings() {
 +            if res.0 >= 640 && res.1 >= 480 && !resolutions.contains(&res) {
 +                resolutions.push(res);
 +            }
