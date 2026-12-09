@@ -6,7 +6,7 @@ $state = Join-Path $env:ProgramData 'DroidVM-GPU'
 New-Item -ItemType Directory -Force $state | Out-Null
 Start-Transcript -Path (Join-Path $state 'uninstall.log') -Append | Out-Null
 
-$drivers = Get-WindowsDriver -Online | Where-Object { $_.OriginalFileName -like '*\virtio_wddm_rs.inf' }
+$drivers = Get-WindowsDriver -Online | Where-Object { $_.OriginalFileName -like '*\virtio_wddm_rs.inf' -or $_.OriginalFileName -like '*\virtio_media.inf' }
 foreach ($d in $drivers) {
     Write-Host "Removing $($d.Driver) ($($d.OriginalFileName))"
     pnputil /delete-driver $d.Driver /uninstall /force | Write-Host
@@ -23,5 +23,18 @@ if (Test-Path $flag) {
     bcdedit /set testsigning off | Write-Host
     Remove-Item $flag
 }
+
+foreach ($vkDll in @(
+    (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'),
+    (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64.dll'),
+    (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64ec.dll'),
+    (Join-Path $env:SystemRoot 'SysWOW64\vulkan-1.dll')
+)) {
+    if (Test-Path -LiteralPath $vkDll) {
+        Remove-Item -LiteralPath $vkDll -Force -ErrorAction SilentlyContinue
+        Write-Host "Removed $vkDll"
+    }
+}
+
 Write-Host 'Rollback finished. Reboot is required.'
 Stop-Transcript | Out-Null

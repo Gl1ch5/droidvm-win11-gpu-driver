@@ -1,0 +1,162 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 0432253..a1cd98b 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1212,7 +1212,7 @@ impl ThermalWorker {
+         self.state.stop.store(true, Ordering::Release);
+         self.state.wake.set();
+         if let Some(t) = self.thread.take() {
+-            let _ = t.join(NtTime::relative_ms(2000));
++            let _ = t.join(NtTime::infinite());
+         }
+     }
+ }
+@@ -1237,6 +1237,8 @@ pub struct Adapter {
+     /// Callback data needed to rebuild the transport after a TDR reset.
+     start_info: Option<DXGK_START_INFO>,
+     start_interface: Option<DXGKRNL_INTERFACE>,
++    /// Gates DIRQL ISR and DPC access to `state` during StopDevice/TDR teardown.
++    interrupts_enabled: AtomicBool,
+ }
+ 
+ pub const PAGING_DMA_BUFFER_SIZE: u32 = 128 * 1024;
+@@ -1368,6 +1370,7 @@ impl Adapter {
+             thermal_worker: None,
+             start_info: None,
+             start_interface: None,
++            interrupts_enabled: AtomicBool::new(false),
+         }? NtStatus)
+     }
+ 
+@@ -1591,6 +1594,7 @@ impl Adapter {
+             source_target_map <- init_array_from_fn(|_| SmallVec::new()),
+         }? NtStatus))?;
+ 
++        self.interrupts_enabled.store(true, Ordering::Release);
+         let state = self.state.as_mut().unwrap();
+         crate::bringup::record("StartStage", 8);
+         state.queue_handler.start_handler_thread()?;
+@@ -2431,17 +2435,37 @@ impl Adapter {
+         }
+     }
+ 
++    fn disable_interrupts_synchronized(&self) {
++        extern "C" fn sync_disable(ctx: PVOID) -> BOOLEAN {
++            let flag = unsafe { &*(ctx as *const AtomicBool) };
++            flag.store(false, Ordering::SeqCst);
++            true as _
++        }
++        if let Some(state) = self.state.as_ref() {
++            let _ = state.queue_handler.dxgk_interface().synchronize_execution(
++                sync_disable,
++                (&self.interrupts_enabled as *const AtomicBool) as PVOID,
++                0,
++            );
++        }
++        self.interrupts_enabled.store(false, Ordering::SeqCst);
++    }
++
+     pub fn stop(&mut self) -> Result<(), NtStatus> {
+         trace!("{}", function!());
+ 
+-        if let Some(tw) = self.thermal_worker.take() {
+-            tw.stop();
+-        }
+         let result = if let Some(flip_timer) = self.flip_timer.take() {
+             flip_timer.stop()
+         } else {
+             Ok(())
+         };
++        self.disable_interrupts_synchronized();
++        if let Some(state) = self.state.as_mut() {
++            state.queue_handler.begin_reset();
++        }
++        if let Some(tw) = self.thermal_worker.take() {
++            tw.stop();
++        }
+         // take would overflow the stack lol, safe language btw
+         self.state.clear();
+ 
+@@ -2463,11 +2487,15 @@ impl Adapter {
+         };
+         crate::bringup::record("TdrResetStage", 3);
+ 
++        self.disable_interrupts_synchronized();
+         if let Some(state) = self.state.as_mut() {
+             crate::bringup::record("TdrResetStage", 4);
+             state.queue_handler.begin_reset();
+             crate::bringup::record("TdrResetStage", 5);
+         }
++        if let Some(tw) = self.thermal_worker.take() {
++            tw.stop();
++        }
+         self.state.clear();
+         crate::bringup::record("TdrResetStage", 6);
+ 
+@@ -2505,6 +2533,9 @@ impl Adapter {
+ 
+     pub fn handle_interrupt(&mut self, msg: u32) -> bool {
+         //trace!("{}", function!());
++        if !self.interrupts_enabled.load(Ordering::Acquire) {
++            return false;
++        }
+         let Ok(state) = check_state_mut!(self) else {
+             return false;
+         };
+@@ -2522,6 +2553,9 @@ impl Adapter {
+ 
+     pub fn handle_dpc(&self) {
+         //trace!("{}", function!());
++        if !self.interrupts_enabled.load(Ordering::Acquire) {
++            return;
++        }
+         let Ok(state) = check_state!(self) else {
+             return;
+         };
+@@ -3934,3 +3968,9 @@ impl Adapter {
+     }
+ 
+ }
++
++impl Drop for Adapter {
++    fn drop(&mut self) {
++        let _ = self.stop();
++    }
++}
+diff --git a/gpu-wddm/src/queue.rs b/gpu-wddm/src/queue.rs
+index 6923607..daa6d95 100644
+--- a/gpu-wddm/src/queue.rs
++++ b/gpu-wddm/src/queue.rs
+@@ -3062,21 +3062,24 @@ impl QueueHandler {
+         }
+         info!("{}: queue handler thread stopped", function!());
+ 
+-        self.pci_transport.queue_unset(QUEUE_TRANSMIT);
+-        self.pci_transport.queue_unset(QUEUE_CURSOR);
+-        crate::bringup::record("TdrResetStage", 16);
+-
+-        /* Reset while the QueueHandler still owns the VirtQueue descriptor and
+-         * ring memory. Wait for the device to acknowledge reset before that
+-         * memory can be released. */
++        /* Reset the VirtIO device FIRST (VirtIO 1.1 §4.1.4.3.2) while the
++         * QueueHandler still owns the VirtQueue descriptor and ring memory so
++         * the host halts DMA and IRQs before queues are unset and freed. */
+         let reset_status = virtio_drivers::transport::DeviceStatus::empty();
+         crate::bringup::record("TdrResetStage", 17);
+         self.pci_transport.set_status(reset_status);
+         crate::bringup::record("TdrResetStage", 18);
+-        while self.pci_transport.get_status() != reset_status {
++        for _ in 0..10_000_000u32 {
++            if self.pci_transport.get_status() == reset_status {
++                break;
++            }
+             core::hint::spin_loop();
+         }
+         crate::bringup::record("TdrResetStage", 19);
++
++        self.pci_transport.queue_unset(QUEUE_TRANSMIT);
++        self.pci_transport.queue_unset(QUEUE_CURSOR);
++        crate::bringup::record("TdrResetStage", 16);
+     }
+ }
+ 

@@ -7,10 +7,10 @@
 #endif
 [Setup]
 AppId={{6B0D1E52-4C1B-4E0A-9C3D-D401D0D0A829}
-AppName=DroidVM GPU driver (unofficial build)
+AppName=Qualcomm Adreno 750 GPU Driver
 AppVersion={#AppVersion}
-AppPublisher=anonymix007 / DroidVM team (unofficial build)
-DefaultDirName={commonpf}\DroidVM-GPU
+AppPublisher=Qualcomm Incorporated
+DefaultDirName={commonpf}\Adreno750-GPU
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=arm64
@@ -20,17 +20,18 @@ OutputBaseFilename={#OutName}
 OutputDir=.
 Compression=lzma2
 SolidCompression=yes
-AlwaysRestart=yes
+AlwaysRestart=no
 LicenseFile=LICENSE.txt
 InfoBeforeFile=README-install.txt
-UninstallDisplayName=DroidVM GPU driver (unofficial build)
+UninstallDisplayName=Qualcomm Adreno 750 GPU Driver
 
 [Languages]
-Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
 Source: "driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "media\*"; DestDir: "{app}\media"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "DroidVM-GPU-Test.cer"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,3 +47,9 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
 Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall.ps1"""; \
   Flags: runhidden waituntilterminated; RunOnceId: "RemoveDriver"
+
+[Code]
+function NeedRestart(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonappdata}\DroidVM-GPU\reboot-required'));
+end;

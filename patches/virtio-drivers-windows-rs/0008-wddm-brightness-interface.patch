@@ -1,0 +1,377 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 681989d..0432253 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -915,8 +915,21 @@ struct AdapterState {
+ 
+ const VIRTIO_GPU_ADAPTER_TAG: u64 = u64::from_ne_bytes(*b"VGPUADAP");
+ const DROIDVM_THERMAL_MAGIC: u32 = 0x54454D50; // "TEMP"
++const DROIDVM_BRIGHTNESS_MAGIC: u32 = 0x42524748; // "BRGH"
++const DROIDVM_BRIGHTNESS_GET_MAGIC: u32 = 0x42524700; // "BRG\0"
++const DROIDVM_BRIGHTNESS_SET_PREFIX: u32 = 0x42525300; // "BRS\0" | pct (0..100)
+ const ESCAPE_THERMAL_TAG: u64 = u64::from_ne_bytes(*b"VESCTHRM");
+ 
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct HostBrightnessCaps {
++    magic: u32,
++    supported: u32,
++    current_pct: u32,
++    raw_current: u32,
++    raw_max: u32,
++}
++
+ #[repr(C)]
+ #[derive(Clone, Copy, Default)]
+ struct HostThermalCaps {
+@@ -983,6 +996,68 @@ static LAST_GPU_BUSY_PCT: AtomicU32 = AtomicU32::new(0);
+ static LAST_THERMAL_QPC: AtomicU64 = AtomicU64::new(0);
+ static THERMAL_VALID: AtomicBool = AtomicBool::new(false);
+ static THERMAL_WAKE_PTR: AtomicPtr<KeEvent> = AtomicPtr::new(null_mut());
++static BRIGHTNESS_SUPPORTED: AtomicBool = AtomicBool::new(false);
++static BRIGHTNESS_CURRENT_PCT: AtomicU32 = AtomicU32::new(70);
++static BRIGHTNESS_PENDING_PCT: AtomicI32 = AtomicI32::new(-1);
++
++pub fn host_brightness_supported() -> bool {
++    BRIGHTNESS_SUPPORTED.load(Ordering::Acquire)
++}
++
++pub fn host_brightness_current() -> u8 {
++    BRIGHTNESS_CURRENT_PCT.load(Ordering::Acquire).min(100) as u8
++}
++
++pub fn host_brightness_request_set(pct: u8) {
++    let clamped = pct.min(100) as u32;
++    BRIGHTNESS_CURRENT_PCT.store(clamped, Ordering::Release);
++    BRIGHTNESS_PENDING_PCT.store(clamped as i32, Ordering::Release);
++    let wake = THERMAL_WAKE_PTR.load(Ordering::Acquire);
++    if !wake.is_null() {
++        unsafe { (*wake).set(); }
++    }
++}
++
++fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
++    if ke_get_current_irql() != 0 || drm_size < size_of::<HostBrightnessCaps>() as u32 {
++        return;
++    }
++    let req = CapsetInfo {
++        version: DROIDVM_BRIGHTNESS_GET_MAGIC,
++        size: drm_size,
++    };
++    if let Ok(buf) = chan.get_capset(CapsetId::Drm, &req) {
++        if buf.len() >= size_of::<HostBrightnessCaps>() {
++            let parsed = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const HostBrightnessCaps) };
++            if parsed.magic == DROIDVM_BRIGHTNESS_MAGIC && parsed.supported != 0 {
++                BRIGHTNESS_CURRENT_PCT.store(parsed.current_pct.min(100), Ordering::Release);
++                BRIGHTNESS_SUPPORTED.store(true, Ordering::Release);
++                crate::bringup::record("BrightnessSupported", 1);
++                crate::bringup::record("BrightnessInitPct", parsed.current_pct.min(100));
++                return;
++            }
++        }
++    }
++    BRIGHTNESS_SUPPORTED.store(false, Ordering::Release);
++}
++
++fn drain_pending_brightness(chan: &GpuChannel, drm_size: u32) {
++    if ke_get_current_irql() != 0 || drm_size < size_of::<HostBrightnessCaps>() as u32 {
++        return;
++    }
++    loop {
++        let pct = BRIGHTNESS_PENDING_PCT.swap(-1, Ordering::AcqRel);
++        if pct < 0 {
++            break;
++        }
++        let clamped = (pct as u32).min(100);
++        let req = CapsetInfo {
++            version: DROIDVM_BRIGHTNESS_SET_PREFIX | clamped,
++            size: drm_size,
++        };
++        let _ = chan.get_capset(CapsetId::Drm, &req);
++    }
++}
+ 
+ fn load_cached_thermal() -> HostThermalCaps {
+     HostThermalCaps {
+@@ -1081,9 +1156,10 @@ impl ThermalWorker {
+ 
+         let state_ptr: *mut ThermalWorkerState = &mut *state;
+         fn worker_main(ctx: &mut ThermalWorkerState) {
+-            // Wait 2s after StartDevice before initial warm-up poll so Task Manager sees live temp immediately.
++            // Wait up to 2s after StartDevice before initial warm-up poll, or wake early on brightness set.
+             let _ = ctx.wake.wait(NtTime::relative_ms(2000));
+             if !ctx.stop.load(Ordering::Acquire) {
++                drain_pending_brightness(&ctx.chan, ctx.drm_size);
+                 let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
+             }
+             while !ctx.stop.load(Ordering::Acquire) {
+@@ -1091,6 +1167,7 @@ impl ThermalWorker {
+                 if ctx.stop.load(Ordering::Acquire) {
+                     break;
+                 }
++                drain_pending_brightness(&ctx.chan, ctx.drm_size);
+                 let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
+             }
+         }
+@@ -1594,11 +1671,22 @@ impl Adapter {
+ 
+         let drm_size = state.capset_info[CapsetId::Drm as usize].0.size;
+         if drm_size >= size_of::<HostThermalCaps>() as u32 {
++            probe_host_brightness_now(&state.queue_handler.chan, drm_size);
+             self.thermal_worker = ThermalWorker::start(state.queue_handler.chan.clone(), drm_size);
+         }
+ 
+-        if is_vga {
+-            state.system_display_info = Some(state.queue_handler.dxgk_interface().acquire_post_display_ownership()?);
++        match state.queue_handler.dxgk_interface().acquire_post_display_ownership() {
++            Ok(info) => {
++                crate::bringup::record("PostDisplayStatus", 0);
++                crate::bringup::record("PostDisplayWidth", info.Width);
++                if info.Width > 0 && info.Height > 0 {
++                    state.system_display_info = Some(info);
++                    crate::bringup::record("PostDisplayAcquired", info.Width);
++                }
++            }
++            Err(e) => {
++                crate::bringup::record("PostDisplayStatus", e.0.to_u32());
++            }
+         }
+ 
+         //Err(NtStatus(STATUS::UNSUCCESSFUL))
+@@ -1700,7 +1788,7 @@ impl Adapter {
+ 
+                 driver_caps.GpuEngineTopology.NbAsymetricProcessingNodes = Engine::TOTAL_COUNT;
+                 driver_caps.SupportSmoothRotation = false as _;
+-                driver_caps.SupportNonVGA = state.is_vga as _;
++                driver_caps.SupportNonVGA = true as _;
+ 
+                 driver_caps.MaxPointerWidth = 64;
+                 driver_caps.MaxPointerHeight = 64;
+@@ -2408,7 +2496,7 @@ impl Adapter {
+     pub fn stop_and_release(&mut self) -> Result<DXGK_DISPLAY_INFORMATION, NtStatus> {
+         trace!("{}", function!());
+         let state = check_state!(self)?;
+-        let info = state.system_display_info.unwrap();
++        let info = state.system_display_info.unwrap_or_else(|| unsafe { zeroed() });
+ 
+         self.stop()?;
+ 
+@@ -3311,7 +3399,8 @@ impl Adapter {
+             return;
+         };
+ 
+-        let is_vga = state.is_vga;
++        let is_post_display = state.is_vga || state.system_display_info.is_some();
++        crate::bringup::record("Child0InternalPanel", is_post_display as u32);
+         assert!(child_relations.len() <= (state.num_scanouts as usize));
+ 
+         for (i, child) in child_relations.into_iter().enumerate() {
+@@ -3319,8 +3408,9 @@ impl Adapter {
+ 
+             *child = unsafe { zeroed() };
+ 
++            let is_internal_panel = is_post_display && i == 0;
+             child.ChildDeviceType = DXGK_CHILD_DEVICE_TYPE::TypeVideoOutput;
+-            child.ChildCapabilities.HpdAwareness = if is_vga {
++            child.ChildCapabilities.HpdAwareness = if is_internal_panel {
+                 DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessAlwaysConnected
+             } else {
+                 DXGK_CHILD_DEVICE_HPD_AWARENESS::HpdAwarenessInterruptible
+@@ -3333,7 +3423,7 @@ impl Adapter {
+             // and this doesn't:
+             // *(&mut child.ChildCapabilities.Type.VideoOutput.InterfaceTechnology) = D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL;
+ 
+-            video_output.InterfaceTechnology = if is_vga {
++            video_output.InterfaceTechnology = if is_internal_panel {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_INTERNAL
+             } else {
+                 D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY::D3DKMDT_VOT_OTHER
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+index 3837195..78f1129 100644
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -190,6 +190,7 @@ pub unsafe extern "C" fn driver_entry(
+     initial_data.DxgkDdiQueryDeviceDescriptor = Some(query_device_descriptor);
+     initial_data.DxgkDdiSetPowerState = Some(set_power_state);
+     initial_data.DxgkDdiResetDevice = Some(reset_device);
++    initial_data.DxgkDdiQueryInterface = Some(query_interface);
+ 
+     initial_data.DxgkDdiQueryAdapterInfo = Some(query_adapter_info);
+     initial_data.DxgkDdiEscape = Some(escape);
+@@ -2128,6 +2129,176 @@ unsafe extern "C" fn set_target_adjusted_colorimetry(_adapter: HANDLE, target_id
+     STATUS::SUCCESS.to_u32()
+ }
+ 
++unsafe extern "C" fn brightness_ref_noop(_context: PVOID) {}
++
++unsafe extern "C" fn brightness_get_possible(
++    _context: PVOID,
++    buffer_size: ULONG,
++    level_count: *mut UCHAR,
++    brightness_levels: *mut UCHAR,
++) -> NTSTATUS {
++    if level_count.is_null() || brightness_levels.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    const TOTAL_LEVELS: usize = 103; // [ac_default, dc_default, 0..=100]
++    if (buffer_size as usize) < TOTAL_LEVELS {
++        return STATUS::BUFFER_TOO_SMALL.to_u32();
++    }
++    let cur = adapter::host_brightness_current();
++    unsafe {
++        let out = core::slice::from_raw_parts_mut(brightness_levels, TOTAL_LEVELS);
++        out[0] = cur;
++        out[1] = cur;
++        for i in 0..=100u8 {
++            out[2 + i as usize] = i;
++        }
++        *level_count = TOTAL_LEVELS as UCHAR;
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_set(_context: PVOID, brightness: UCHAR) -> NTSTATUS {
++    adapter::host_brightness_request_set(brightness);
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_get(_context: PVOID, brightness: *mut UCHAR) -> NTSTATUS {
++    if brightness.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    unsafe {
++        *brightness = adapter::host_brightness_current();
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_get_caps(
++    _context: PVOID,
++    caps: *mut DXGK_BRIGHTNESS_CAPS,
++) -> NTSTATUS {
++    if caps.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    unsafe {
++        core::ptr::write_bytes(caps, 0, 1);
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_set_state(
++    _context: PVOID,
++    _state: *mut DXGK_BRIGHTNESS_STATE,
++) -> NTSTATUS {
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_set_optimization(
++    _context: PVOID,
++    _level: DXGK_BACKLIGHT_OPTIMIZATION_LEVEL,
++) -> NTSTATUS {
++    STATUS::SUCCESS.to_u32()
++}
++
++unsafe extern "C" fn brightness_get_reduction(
++    _context: PVOID,
++    info: *mut DXGK_BACKLIGHT_INFO,
++) -> NTSTATUS {
++    if info.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    let cur = adapter::host_brightness_current() as u32;
++    let level_u16 = ((cur * 65535) / 100) as USHORT;
++    unsafe {
++        core::ptr::write_bytes(info, 0, 1);
++        (*info).BacklightUsersetting = level_u16;
++        (*info).BacklightEffective = level_u16;
++        for i in 0..256usize {
++            let v = ((i * 65535) / 255) as u16;
++            (*info).GammaRamp.Red[i] = v;
++            (*info).GammaRamp.Green[i] = v;
++            (*info).GammaRamp.Blue[i] = v;
++        }
++    }
++    STATUS::SUCCESS.to_u32()
++}
++
++// GUID_DEVINTERFACE_BRIGHTNESS   {FDE5BBA4-B3F9-46FB-BDAA-0728CE3100B4}
++// GUID_DEVINTERFACE_BRIGHTNESS_2 {148A3C98-0ECD-465A-B634-B05F195F7739}
++unsafe extern "C" fn query_interface(adapter: HANDLE, qi: PQUERY_INTERFACE) -> NTSTATUS {
++    if qi.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    let qi_ref = unsafe { &*qi };
++    if qi_ref.InterfaceType.is_null() || qi_ref.Interface.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    let child_uid = qi_ref.InterfaceSpecificData as usize;
++    let guid = unsafe { &*qi_ref.InterfaceType };
++    bringup::event("QueryInterface", guid.Data1);
++    bringup::record("QiVer", qi_ref.Version as u32);
++    bringup::record("QiSize", qi_ref.Size as u32);
++    bringup::record("QiSpec", child_uid as u32);
++    let is_brightness_v1 = guid.Data1 == 0xFDE5_BBA4
++        && guid.Data2 == 0xB3F9
++        && guid.Data3 == 0x46FB
++        && guid.Data4 == [0xBD, 0xAA, 0x07, 0x28, 0xCE, 0x31, 0x00, 0xB4];
++    let is_brightness_v2 = guid.Data1 == 0x148A_3C98
++        && guid.Data2 == 0x0ECD
++        && guid.Data3 == 0x465A
++        && guid.Data4 == [0xB6, 0x34, 0xB0, 0x5F, 0x19, 0x5F, 0x77, 0x39];
++
++    if adapter::host_brightness_supported() {
++        if is_brightness_v2 {
++            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE_2>();
++            if qi_ref.Version >= 2 && (qi_ref.Size as usize) >= need {
++                let iface = DXGK_BRIGHTNESS_INTERFACE_2 {
++                    Size: need as u16,
++                    Version: 2,
++                    Context: adapter,
++                    InterfaceReference: Some(brightness_ref_noop),
++                    InterfaceDereference: Some(brightness_ref_noop),
++                    GetPossibleBrightness: Some(brightness_get_possible),
++                    SetBrightness: Some(brightness_set),
++                    GetBrightness: Some(brightness_get),
++                    GetBrightnessCaps: Some(brightness_get_caps),
++                    SetBrightnessState: Some(brightness_set_state),
++                    SetBacklightOptimization: Some(brightness_set_optimization),
++                    GetBacklightReduction: Some(brightness_get_reduction),
++                };
++                unsafe {
++                    core::ptr::write_unaligned(qi_ref.Interface as *mut DXGK_BRIGHTNESS_INTERFACE_2, iface);
++                }
++                bringup::event("QueryInterfaceBrightness", 2);
++                return STATUS::SUCCESS.to_u32();
++            }
++            return STATUS::NOT_SUPPORTED.to_u32();
++        }
++        if is_brightness_v1 {
++            let need = size_of::<DXGK_BRIGHTNESS_INTERFACE>();
++            if qi_ref.Version >= 1 && (qi_ref.Size as usize) >= need {
++                let iface = DXGK_BRIGHTNESS_INTERFACE {
++                    Size: need as u16,
++                    Version: 1,
++                    Context: adapter,
++                    InterfaceReference: Some(brightness_ref_noop),
++                    InterfaceDereference: Some(brightness_ref_noop),
++                    GetPossibleBrightness: Some(brightness_get_possible),
++                    SetBrightness: Some(brightness_set),
++                    GetBrightness: Some(brightness_get),
++                };
++                unsafe {
++                    core::ptr::write_unaligned(qi_ref.Interface as *mut DXGK_BRIGHTNESS_INTERFACE, iface);
++                }
++                bringup::event("QueryInterfaceBrightness", 1);
++                return STATUS::SUCCESS.to_u32();
++            }
++            return STATUS::NOT_SUPPORTED.to_u32();
++        }
++    }
++
++    STATUS::NOT_SUPPORTED.to_u32()
++}
++
+ unsafe extern "C" fn set_video_protected_region(adapter: HANDLE, set_video_protected_region: *const DXGKARG_SETVIDEOPROTECTEDREGION) -> NTSTATUS {
+     error!("{}: not implemented", function!());
+     STATUS::NOT_IMPLEMENTED.to_u32()
