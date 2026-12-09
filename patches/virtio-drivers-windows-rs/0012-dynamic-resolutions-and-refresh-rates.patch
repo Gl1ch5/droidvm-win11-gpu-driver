@@ -291,7 +291,7 @@ index f00abb5..34326b8 100644
              }
  
 diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
-index cc44474..f45e131 100644
+index cc44474..7865768 100644
 --- a/gpu-wddm/src/vidpn.rs
 +++ b/gpu-wddm/src/vidpn.rs
 @@ -898,7 +898,7 @@ pub fn check_vidpn_present_path(num_scanouts: u8, path: &D3DKMDT_VIDPN_PRESENT_P
@@ -394,14 +394,14 @@ index cc44474..f45e131 100644
  
              scanout_sent = true;
          }
-@@ -1440,23 +1457,55 @@ impl VidPnOutput {
+@@ -1440,23 +1457,58 @@ impl VidPnOutput {
              (info.rect.width, info.rect.height)
          };
  
 -        // The virtual scanout keeps the host cadence when scaling resolutions.
 -        let refresh_rate = edid.preferred_refresh_rate()
-+        // Advertise dynamic refresh rates capped at the host-configured EDID refresh rate
-+        // (e.g. 120 Hz -> 120/90/60/30, 90 Hz -> 90/60/30, 60 Hz -> 60/30, 144 Hz -> 144/120/90/60/30).
++        // Advertise extended dynamic refresh rates capped at the host-configured EDID refresh rate
++        // (e.g. 120 Hz -> 120/90/75/60/48/30/24, 60 Hz -> 60/48/30/24, 144 Hz -> 144/120/90/75/60/48/30/24).
 +        let max_hz = edid.preferred_refresh_rate()
              .filter(|hz| (24..=240).contains(hz)).unwrap_or(60);
 -        let modes = [MonitorMode { width: preferred.0, height: preferred.1, refresh_rate }]
@@ -420,39 +420,42 @@ index cc44474..f45e131 100644
 -            .collect();
 +        let mut hz_list: Vec<u32> = Vec::new();
 +        hz_list.push(max_hz);
-+        for &hz in &[120u32, 90, 60, 30] {
++        for &hz in &[165u32, 144, 120, 90, 75, 60, 48, 30, 24] {
 +            if hz < max_hz && !hz_list.contains(&hz) {
 +                hz_list.push(hz);
 +            }
 +        }
 +
-+        // Build dynamic resolution list: host native preferred resolution always first,
-+        // followed by native-aspect scaled steps (75%, 50%), standard PC/mobile resolutions,
-+        // and any extra EDID standard timings.
++        // Build dynamic resolution list capped at the host-configured resolution (preferred = max):
++        // if DroidVM is configured for 1920x1080, nothing above 1920x1080 is exposed;
++        // if DroidVM is configured for 3840x2160 (4K), all standard resolutions across all aspects
++        // up to 3840x2160 are exposed.
 +        const STANDARD_RESOLUTIONS: &[(u32, u32)] = &[
-+            (2560, 1600), (2560, 1440), (2560, 1080),
-+            (1920, 1200), (1920, 1080),
++            (3840, 2400), (3840, 2160), (3440, 1440), (3200, 1800), (2880, 1800), (2880, 1620),
++            (2560, 1600), (2560, 1440), (2560, 1080), (2048, 1536),
++            (1920, 1440), (1920, 1200), (1920, 1080),
 +            (1680, 1050), (1600, 1200), (1600, 900),
 +            (1440, 900), (1400, 1050), (1366, 768),
 +            (1280, 1024), (1280, 960), (1280, 800), (1280, 720),
 +            (1024, 768), (800, 600),
 +        ];
++        let (max_w, max_h) = preferred;
 +        let mut resolutions: Vec<(u32, u32)> = Vec::new();
 +        resolutions.push(preferred);
 +        for &(num, den) in &[(3u32, 4u32), (1u32, 2u32)] {
-+            let sw = ((preferred.0 * num) / den) & !7;
-+            let sh = ((preferred.1 * num) / den) & !7;
-+            if sw >= 640 && sh >= 480 && !resolutions.contains(&(sw, sh)) {
++            let sw = ((max_w * num) / den) & !7;
++            let sh = ((max_h * num) / den) & !7;
++            if sw >= 640 && sh >= 480 && sw <= max_w && sh <= max_h && !resolutions.contains(&(sw, sh)) {
 +                resolutions.push((sw, sh));
 +            }
 +        }
 +        for &res in STANDARD_RESOLUTIONS {
-+            if !resolutions.contains(&res) {
++            if res.0 <= max_w && res.1 <= max_h && !resolutions.contains(&res) {
 +                resolutions.push(res);
 +            }
 +        }
 +        for res in edid.standard_timings() {
-+            if res.0 >= 640 && res.1 >= 480 && !resolutions.contains(&res) {
++            if res.0 >= 640 && res.1 >= 480 && res.0 <= max_w && res.1 <= max_h && !resolutions.contains(&res) {
 +                resolutions.push(res);
 +            }
 +        }
