@@ -1,12 +1,12 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index 34326b8..9f41c02 100644
+index 34326b8..8e21a4c 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -1110,6 +1110,51 @@ static THERMAL_WAKE_PTR: AtomicPtr<KeEvent> = AtomicPtr::new(null_mut());
  static BRIGHTNESS_SUPPORTED: AtomicBool = AtomicBool::new(false);
  static BRIGHTNESS_CURRENT_PCT: AtomicU32 = AtomicU32::new(70);
  static BRIGHTNESS_PENDING_PCT: AtomicI32 = AtomicI32::new(-1);
-+static BRIGHTNESS_ECHO_PCT: AtomicI32 = AtomicI32::new(-1);
++static BRIGHTNESS_ECHO_UNTIL_QPC: AtomicU64 = AtomicU64::new(0);
 +static BRIGHTNESS_BOOT_SYNC_DONE: AtomicBool = AtomicBool::new(false);
 +
 +#[repr(C)]
@@ -54,7 +54,7 @@ index 34326b8..9f41c02 100644
  
  pub fn host_brightness_supported() -> bool {
      BRIGHTNESS_SUPPORTED.load(Ordering::Acquire)
-@@ -1130,10 +1174,16 @@ pub fn host_brightness_current() -> u8 {
+@@ -1130,10 +1175,17 @@ pub fn host_brightness_current() -> u8 {
  }
  
  pub fn host_brightness_request_set(pct: u8) {
@@ -63,7 +63,8 @@ index 34326b8..9f41c02 100644
 +    if !BRIGHTNESS_BOOT_SYNC_DONE.load(Ordering::Acquire) {
 +        return;
 +    }
-+    if BRIGHTNESS_ECHO_PCT.swap(-1, Ordering::AcqRel) == clamped as i32 {
++    let (now, _) = ke_query_performance_counter();
++    if now < BRIGHTNESS_ECHO_UNTIL_QPC.load(Ordering::Acquire) {
 +        return;
 +    }
      BRIGHTNESS_PENDING_PCT.store(clamped as i32, Ordering::Release);
@@ -71,18 +72,18 @@ index 34326b8..9f41c02 100644
      if !wake.is_null() {
          unsafe { (*wake).set(); }
      }
-@@ -1142,7 +1193,10 @@ pub fn host_brightness_request_set(pct: u8) {
+@@ -1142,7 +1195,10 @@ pub fn host_brightness_request_set(pct: u8) {
  fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
      if ke_get_current_irql() != 0 || drm_size < size_of::<HostBrightnessCaps>() as u32 {
          return;
      }
 +    BRIGHTNESS_BOOT_SYNC_DONE.store(false, Ordering::Release);
 +    BRIGHTNESS_PENDING_PCT.store(-1, Ordering::Release);
-+    BRIGHTNESS_ECHO_PCT.store(-1, Ordering::Release);
++    BRIGHTNESS_ECHO_UNTIL_QPC.store(0, Ordering::Release);
      let req = CapsetInfo {
          version: DROIDVM_BRIGHTNESS_GET_MAGIC,
          size: drm_size,
-@@ -1161,22 +1215,126 @@ fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
+@@ -1161,22 +1217,131 @@ fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
      BRIGHTNESS_SUPPORTED.store(false, Ordering::Release);
  }
  
@@ -139,7 +140,11 @@ index 34326b8..9f41c02 100644
 +        ac_brightness: clamped,
 +        dc_brightness: clamped,
 +    };
-+    BRIGHTNESS_ECHO_PCT.store(clamped as i32, Ordering::Release);
++    // Suppress all multi-step smooth-transition callbacks from monitor.sys for 1.5s
++    // so intermediate ramp steps are never echoed back to Android.
++    let (now, freq) = ke_query_performance_counter();
++    let window = freq.saturating_mul(3) / 2;
++    BRIGHTNESS_ECHO_UNTIL_QPC.store(now.saturating_add(window), Ordering::Release);
 +    BRIGHTNESS_CURRENT_PCT.store(clamped as u32, Ordering::Release);
 +    let ioctl_st = unsafe {
 +        ZwDeviceIoControlFile(
@@ -156,11 +161,7 @@ index 34326b8..9f41c02 100644
 +        )
 +    };
 +    unsafe { ZwClose(handle); }
-+    if ioctl_st < 0 {
-+        BRIGHTNESS_ECHO_PCT.store(-1, Ordering::Release);
-+        return false;
-+    }
-+    true
++    ioctl_st >= 0
 +}
 +
 +fn sync_host_brightness_to_windows(chan: &GpuChannel, drm_size: u32, force: bool) {
@@ -178,9 +179,14 @@ index 34326b8..9f41c02 100644
 +        if buf.len() >= size_of::<HostBrightnessCaps>() {
 +            let parsed = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const HostBrightnessCaps) };
 +            if parsed.magic == DROIDVM_BRIGHTNESS_MAGIC && parsed.supported != 0 {
-+                let host_pct = parsed.current_pct.min(100) as u8;
++                // Skip when the Android panel is asleep/off (raw_current == 0):
++                // syncing 0% into Windows triggers a screen-off/on brightness loop.
++                if parsed.raw_max > 0 && parsed.raw_current == 0 {
++                    return;
++                }
++                let host_pct = parsed.current_pct.clamp(1, 100) as u8;
 +                let cur_pct = BRIGHTNESS_CURRENT_PCT.load(Ordering::Acquire).min(100) as u8;
-+                if force || host_pct != cur_pct {
++                if force || host_pct.abs_diff(cur_pct) >= 2 {
 +                    let _ = push_windows_lcd_brightness(host_pct);
 +                }
 +            }
@@ -211,7 +217,7 @@ index 34326b8..9f41c02 100644
  }
  
  fn load_cached_thermal() -> HostThermalCaps {
-@@ -1267,17 +1402,28 @@ impl ThermalWorker {
+@@ -1267,17 +1432,28 @@ impl ThermalWorker {
          let state_ptr: *mut ThermalWorkerState = &mut *state;
          fn worker_main(ctx: &mut ThermalWorkerState) {
              // Wait up to 2s after StartDevice before initial warm-up poll, or wake early on brightness set.
