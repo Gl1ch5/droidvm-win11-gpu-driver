@@ -1,5 +1,5 @@
 diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
-index f00abb5..d4f898c 100644
+index f00abb5..5b1f257 100644
 --- a/gpu-wddm/src/adapter.rs
 +++ b/gpu-wddm/src/adapter.rs
 @@ -1718,11 +1718,13 @@ impl Adapter {
@@ -51,7 +51,46 @@ index f00abb5..d4f898c 100644
              addrs,
              flipq,
              vsync_enabled,
-@@ -3867,6 +3873,7 @@ impl Adapter {
+@@ -3612,6 +3618,38 @@ impl Adapter {
+             };
+         }
+ 
++        // Reject mismatched Source/Target dimensions or non-Identity scaling (e.g. Centered)
++        // because virtio-gpu scans out 1:1 full-frame without hardware borders; mismatched
++        // ActiveSize vs PrimSurfSize causes Windows touch coordinates and DPI scaling to skew.
++        let mut path_iter = VidPnPathInfoIter::new(&topology)?;
++        while let Some(path) = path_iter.try_next()? {
++            if check_vidpn_present_path(state.num_scanouts, &path).is_err() {
++                is_supported_vidpn.IsVidPnSupported = false as _;
++                return Ok(());
++            }
++            let src_res = vidpn
++                .acquire_source_mode_set_autorelease(path.VidPnSourceId)
++                .ok()
++                .and_then(|sms| {
++                    let sm = sms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
++                    let g = unsafe { &sm.Format.Graphics };
++                    Some((g.PrimSurfSize.cx, g.PrimSurfSize.cy))
++                });
++            let tgt_res = vidpn
++                .acquire_target_mode_set_autorelease(path.VidPnTargetId)
++                .ok()
++                .and_then(|tms| {
++                    let tm = tms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
++                    Some((tm.VideoSignalInfo.ActiveSize.cx, tm.VideoSignalInfo.ActiveSize.cy))
++                });
++            if let (Some(sr), Some(tr)) = (src_res, tgt_res) {
++                if sr != tr {
++                    is_supported_vidpn.IsVidPnSupported = false as _;
++                    return Ok(());
++                }
++            }
++        }
++
+         is_supported_vidpn.IsVidPnSupported = true as _;
+         Ok(())
+     }
+@@ -3867,6 +3905,7 @@ impl Adapter {
          debug!("{}: num paths for source {}: {}", function!(), commit.AffectedVidPnSourceId, num_paths_for_source);
  
          let mut targets = SmallVec::new();
@@ -59,7 +98,7 @@ index f00abb5..d4f898c 100644
          for path in 0..num_paths_for_source {
              let target = topology.enum_path_targets_from_source(commit.AffectedVidPnSourceId, path).inspect_err(|e|
                  error!("{}: failed to get path target {} for source {}: {:?}", function!(), path, commit.AffectedVidPnSourceId, e)
-@@ -3881,19 +3888,45 @@ impl Adapter {
+@@ -3881,19 +3920,45 @@ impl Adapter {
                  error!("{}: invalid path info for source {}, target {}: {:?}", function!(), commit.AffectedVidPnSourceId, target, e)
              )?;
  
@@ -107,7 +146,7 @@ index f00abb5..d4f898c 100644
          Ok(())
      }
  
-@@ -3911,6 +3944,7 @@ impl Adapter {
+@@ -3911,6 +3976,7 @@ impl Adapter {
          for s in 0..state.source_target_map.len() {
              state.source_target_map[s].clear();
          }
@@ -115,7 +154,7 @@ index f00abb5..d4f898c 100644
          let mut path_iter = VidPnPathInfoIter::new(&topology)?;
          while let Some(path) = path_iter.try_next()? {
              let src = path.VidPnSourceId as usize;
-@@ -3918,18 +3952,42 @@ impl Adapter {
+@@ -3918,18 +3984,42 @@ impl Adapter {
              if src >= state.source_target_map.len() || tgt >= state.outputs.len() {
                  continue;
              }
@@ -159,13 +198,44 @@ index f00abb5..d4f898c 100644
          Ok(())
      }
  
-@@ -3973,7 +4031,13 @@ impl Adapter {
+@@ -3955,6 +4045,22 @@ impl Adapter {
+ 
+             let output = state.outputs[path.VidPnTargetId as usize].as_ref().ok_or(STATUS::GRAPHICS_INVALID_VIDEO_PRESENT_TARGET)?;
+ 
++            let pinned_source_res: Option<(u32, u32)> = vidpn
++                .acquire_source_mode_set_autorelease(path.VidPnSourceId)
++                .ok()
++                .and_then(|sms| {
++                    let sm = sms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
++                    let g = unsafe { &sm.Format.Graphics };
++                    Some((g.PrimSurfSize.cx, g.PrimSurfSize.cy))
++                });
++            let pinned_target_res: Option<(u32, u32)> = vidpn
++                .acquire_target_mode_set_autorelease(path.VidPnTargetId)
++                .ok()
++                .and_then(|tms| {
++                    let tm = tms.acquire_pinned_mode_info_autorelease().ok().flatten()?;
++                    Some((tm.VideoSignalInfo.ActiveSize.cx, tm.VideoSignalInfo.ActiveSize.cy))
++                });
++
+             if (enum_cofunc_modality.EnumPivotType != D3DKMDT_ENUMCOFUNCMODALITY_PIVOT_TYPE::D3DKMDT_EPT_VIDPNSOURCE) || (enum_cofunc_modality.EnumPivot.VidPnSourceId != path.VidPnSourceId) {
+                 let source_mode_set = vidpn.acquire_source_mode_set_autorelease(path.VidPnSourceId).inspect_err(|e|
+                     error!("{}: failed to acquire source mode set for source {}: {:?}", function!(), path.VidPnSourceId, e)
+@@ -3973,7 +4079,21 @@ impl Adapter {
                      debug!("{}: creating new source modeset", function!());
                      let source_mode_set = vidpn.create_new_source_mode_set_autorelease(path.VidPnSourceId)?;
  
++                    let filter_res = pinned_target_res.filter(|&(tw, th)| {
++                        output.modes.iter().any(|m| m.width == tw && m.height == th)
++                    });
 +                    let mut seen_res: SmallVec<[(u32, u32); 32]> = SmallVec::new();
                      for mode in output.modes.iter() {
 +                        let res = (mode.width, mode.height);
++                        if let Some(req) = filter_res {
++                            if res != req {
++                                continue;
++                            }
++                        }
 +                        if seen_res.contains(&res) {
 +                            continue;
 +                        }
@@ -173,11 +243,52 @@ index f00abb5..d4f898c 100644
                          debug!("{}: creating new mode: {:?}", function!(), mode);
  
                          for pixel_format in SUPPORTED_SOURCE_FORMATS {
+@@ -4009,12 +4129,22 @@ impl Adapter {
+ 
+                     let target_mode_set = vidpn.create_new_target_mode_set_autorelease(path.VidPnTargetId)?;
+ 
+-                    for (i, mode) in output.modes.iter().enumerate() {
++                    let filter_res = pinned_source_res.filter(|&(sw, sh)| {
++                        output.modes.iter().any(|m| m.width == sw && m.height == sh)
++                    });
++                    let mut first_added = true;
++                    for mode in output.modes.iter() {
++                        if let Some(req) = filter_res {
++                            if (mode.width, mode.height) != req {
++                                continue;
++                            }
++                        }
+                         let mut mode_info = target_mode_set.create_new_mode_info_autorelease()?;
+ 
+                         mode.fill_video_signal_info(&mut mode_info.VideoSignalInfo);
+ 
+-                        let preference = if i == 0 {
++                        let preference = if first_added {
++                            first_added = false;
+                             D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_PREFERRED
+                         } else {
+                             D3DKMDT_MODE_PREFERENCE::D3DKMDT_MP_NOTPREFERRED
+@@ -4047,7 +4177,6 @@ impl Adapter {
+ 
+                     content_transformation.ScalingSupport = unsafe { zeroed() };
+                     content_transformation.ScalingSupport.set_Identity(true as _);
+-                    content_transformation.ScalingSupport.set_Centered(true as _);
+                 }
+             }
+ 
 diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
-index cc44474..ed2fbe1 100644
+index cc44474..613b162 100644
 --- a/gpu-wddm/src/vidpn.rs
 +++ b/gpu-wddm/src/vidpn.rs
-@@ -998,10 +998,11 @@ impl MonitorMode {
+@@ -898,7 +898,6 @@ pub fn check_vidpn_present_path(num_scanouts: u8, path: &D3DKMDT_VIDPN_PRESENT_P
+     }
+     match path.ContentTransformation.Scaling {
+         D3DKMDT_VIDPN_PRESENT_PATH_SCALING::D3DKMDT_VPPS_IDENTITY |
+-        D3DKMDT_VIDPN_PRESENT_PATH_SCALING::D3DKMDT_VPPS_CENTERED |
+         D3DKMDT_VIDPN_PRESENT_PATH_SCALING::D3DKMDT_VPPS_NOTSPECIFIED |
+         D3DKMDT_VIDPN_PRESENT_PATH_SCALING::D3DKMDT_VPPS_UNINITIALIZED => {},
+         _ => {
+@@ -998,10 +997,11 @@ impl MonitorMode {
  
  pub struct FlipTimerContext {
      pub connected_targets: AtomicU32,
@@ -191,7 +302,7 @@ index cc44474..ed2fbe1 100644
      pub addrs: [AtomicU64; 16],
      //pub addrs: [(AtomicU64, AtomicPtr<Allocation>); 16],
      pub flipq: [Option<Arc<ArrayQueue<(Weak<Allocation>, u64)>>>; 16],
-@@ -1023,11 +1024,11 @@ impl FlipTimerContext {
+@@ -1023,11 +1023,11 @@ impl FlipTimerContext {
  
              // A shared timer ticks at the fastest output rate. Slower outputs
              // retain their own average cadence instead of receiving extra VSyncs.
@@ -206,7 +317,7 @@ index cc44474..ed2fbe1 100644
                  Ordering::Relaxed,
              );
              if !due { continue; }
-@@ -1092,28 +1093,43 @@ impl FlipTimerContext {
+@@ -1092,28 +1092,43 @@ impl FlipTimerContext {
  
              //let _ = wdk::wdm::ke_delay_execution_thread(wdk::wdm::NtTime::relative_ms(10));
  
@@ -260,7 +371,7 @@ index cc44474..ed2fbe1 100644
  
              scanout_sent = true;
          }
-@@ -1440,23 +1456,55 @@ impl VidPnOutput {
+@@ -1440,23 +1455,55 @@ impl VidPnOutput {
              (info.rect.width, info.rect.height)
          };
  
