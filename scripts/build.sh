@@ -71,16 +71,29 @@ ddk_headers "$D11/include/winddk" >/dev/null
 # UMDs use their own uapi header (include/virtio_wddm_uapi.h). The KMD parses
 # the newer ReuseBlob/Primary allocation extensions by private-data size
 # (+12/+32 bytes, adapter.rs), so the two headers are intentionally not synced.
-LTO=-flto; [ "$ARCH" = x86 ] && LTO=
-make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO=$LTO
+if [ "$ARCH" = arm64 ]; then
+  LTO="-flto -O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+elif [ "$ARCH" = arm64ec ]; then
+  LTO="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+else
+  LTO="-O3 -DNDEBUG"
+fi
+make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO="$LTO"
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
 endstep
 
 # ---------------------------------------------------------------- D3D12
 step "vkd3d-proton (UMD static libs)"
 VK=$SRC/vkd3d-proton; VKB=$VK/build.umd-$TAG
+if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
+  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.2-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.2-a+fp16+dotprod+rcpc']")
+else
+  VKD3D_ARCH_ARGS=()
+fi
 [ -f "$VKB/build.ninja" ] || meson setup "$VKB" "$VK" --cross-file "$CROSSFILE" \
-  --buildtype release -Denable_umd=true -Denable_tests=false -Denable_extras=false -Denable_trace=false
+  --buildtype release -Doptimization=3 -Db_ndebug=true \
+  "${VKD3D_ARCH_ARGS[@]}" \
+  -Denable_umd=true -Denable_tests=false -Denable_extras=false -Denable_trace=false
 ninja -C "$VKB" -j "$JOBS" \
   libs/vkd3d/libvkd3d-proton.a libs/vkd3d-shader/libvkd3d-shader.a \
   libs/vkd3d-common/libvkd3d_common.a subprojects/dxil-spirv/libdxil-spirv.a \
@@ -90,7 +103,7 @@ endstep
 step "dx12um_virtio.dll"
 D12=$SRC/virtio-d3d12
 ddk_headers "$D12/include/winddk" >/dev/null
-make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG VKD3D_SRC="$VK" VKD3D_BUILD="$VKB" D3D11_DIR="$D11"
+make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO="$LTO" VKD3D_SRC="$VK" VKD3D_BUILD="$VKB" D3D11_DIR="$D11"
 cp "$D12/build-$TAG/dist/dx12um_virtio.dll" "$OUT/"
 endstep
 
@@ -99,11 +112,17 @@ step "vulkan_freedreno.dll (Turnip)"
 M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
+if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
+  MESA_ARGS="['-I$WDDM_INC','-march=armv8.2-a+fp16+dotprod+rcpc']"
+else
+  MESA_ARGS="['-I$WDDM_INC']"
+fi
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
+  -Doptimization=3 -Db_ndebug=true \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers= -Dplatforms=windows \
   -Dllvm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
   -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dbuild-tests=false -Dmicrosoft-clc=disabled \
-  -Dc_args="-I$WDDM_INC" -Dcpp_args="-I$WDDM_INC" \
+  "-Dc_args=$MESA_ARGS" "-Dcpp_args=$MESA_ARGS" \
   -Ddefault_library=static "-Dc_link_args=['-static','-lwinpthread']" "-Dcpp_link_args=['-static','-lwinpthread']"
 ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"
@@ -114,12 +133,16 @@ endstep
 step "droidvm_vulkan.dll (Khronos Vulkan-Loader)"
 VH=$SRC/vulkan-headers-install
 [ -d "$VH" ] || { cmake -S "$SRC/Vulkan-Headers" -B "$SRC/build-vh" -G Ninja -DCMAKE_INSTALL_PREFIX="$VH" >/dev/null; cmake --install "$SRC/build-vh" >/dev/null; }
-case $ARCH in arm64|arm64ec) PROC=ARM64 ;; x86) PROC=x86 ;; esac
+case $ARCH in
+  arm64|arm64ec) PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc" ;;
+  x86)           PROC=x86;   VL_CFLAGS="-O3 -DNDEBUG" ;;
+esac
 LB=$SRC/build-vulkan-loader-$TAG
 cmake -S "$SRC/Vulkan-Loader" -B "$LB" -G Ninja \
   -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$PROC \
   -DCMAKE_C_COMPILER=$PREFIX-clang -DCMAKE_CXX_COMPILER=$PREFIX-clang++ \
   -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS_RELEASE="$VL_CFLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$VL_CFLAGS" \
   -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DUSE_MASM=OFF -DUSE_GAS=OFF \
   -DVULKAN_HEADERS_INSTALL_DIR="$VH"
 cmake --build "$LB" -j "$JOBS"
