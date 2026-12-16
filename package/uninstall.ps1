@@ -13,6 +13,13 @@ foreach ($d in $drivers) {
 }
 if (-not $drivers) { Write-Host 'Driver package not found (already removed?)' }
 
+foreach ($clKey in @('HKLM:\SOFTWARE\Khronos\OpenCL\Vendors', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenCL\Vendors')) {
+    if (Test-Path $clKey) {
+        $props = (Get-Item $clKey).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*clvk_virtio*' }
+        foreach ($p in $props) { Remove-ItemProperty -Path $clKey -Name $p -ErrorAction SilentlyContinue }
+    }
+}
+
 foreach ($store in 'Root', 'TrustedPublisher') {
     Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq 'CN=DroidVM GPU Test (unofficial build)' } |
         ForEach-Object { Write-Host "Removing certificate $($_.Thumbprint) from $store"; Remove-Item $_.PSPath }

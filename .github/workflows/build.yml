@@ -111,9 +111,65 @@ jobs:
             src/REVISIONS.md
           if-no-files-found: error
 
+  build-clspv:
+    name: build clspv.exe (OpenCL C -> SPIR-V)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load versions
+        run: Get-Content versions.env | Where-Object { $_ -and -not $_.StartsWith('#') } | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Restore cached clspv.exe
+        id: clspv-cache
+        uses: actions/cache@v4
+        with:
+          path: out/clspv
+          key: clspv-win-x64-mt-${{ env.CLSPV_COMMIT }}-v1
+
+      - name: Build standalone clspv.exe
+        if: steps.clspv-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio with C++ x64 tools not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+
+          New-Item -ItemType Directory -Force clspv-src | Out-Null
+          git -C clspv-src init -q
+          git -C clspv-src remote add origin https://github.com/google/clspv.git
+          git -C clspv-src fetch -q --depth 1 origin $env:CLSPV_COMMIT
+          git -C clspv-src checkout -q FETCH_HEAD
+
+          Push-Location clspv-src
+          python utils/fetch_sources.py --ci --shallow
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCLSPV_BUILD_TESTS=OFF -DCLSPV_BUILD_SPIRV_DIS=OFF -DENABLE_CLSPV_OPT=OFF
+          cmake --build build --target clspv
+          Pop-Location
+
+          New-Item -ItemType Directory -Force out/clspv | Out-Null
+          Copy-Item clspv-src/build/bin/clspv.exe out/clspv/clspv.exe -Force
+          Get-Item out/clspv/clspv.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-clspv
+          path: out/clspv/clspv.exe
+          if-no-files-found: error
+
   package-windows:
     name: sign + installer
-    needs: build-linux
+    needs: [build-linux, build-clspv]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

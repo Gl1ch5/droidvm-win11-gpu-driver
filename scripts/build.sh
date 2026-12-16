@@ -94,20 +94,22 @@ make -C "$D12" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG VKD3D_SRC="$VK" VKD
 cp "$D12/build-$TAG/dist/dx12um_virtio.dll" "$OUT/"
 endstep
 
-# ---------------------------------------------------------------- Mesa (Turnip)
-step "vulkan_freedreno.dll (Turnip)"
+# ---------------------------------------------------------------- Mesa (Turnip Vulkan + Native Freedreno OpenGL 4.6)
+step "vulkan_freedreno.dll + glum_virtio.dll (Mesa)"
 M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
-  -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers= -Dplatforms=windows \
-  -Dllvm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
+  -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers=freedreno,zink -Dplatforms=windows \
+  -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
+  -Dgallium-wgl-dll-name=glum_virtio \
   -Dzstd=disabled -Dexpat=disabled -Dvalgrind=disabled -Dbuild-tests=false -Dmicrosoft-clc=disabled \
   -Dc_args="-I$WDDM_INC" -Dcpp_args="-I$WDDM_INC" \
   -Ddefault_library=static "-Dc_link_args=['-static','-lwinpthread']" "-Dcpp_link_args=['-static','-lwinpthread']"
-ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll
+ninja -C "$MB" -j "$JOBS" src/freedreno/vulkan/libvulkan_freedreno.dll src/gallium/targets/wgl/glum_virtio.dll
 cp "$MB/src/freedreno/vulkan/libvulkan_freedreno.dll" "$OUT/vulkan_freedreno.dll"
-$PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll"
+cp "$MB/src/gallium/targets/wgl/glum_virtio.dll" "$OUT/glum_virtio.dll"
+$PREFIX-strip --strip-debug --strip-unneeded "$OUT/vulkan_freedreno.dll" "$OUT/glum_virtio.dll"
 endstep
 
 # ---------------------------------------------------------------- Vulkan loader
@@ -126,10 +128,36 @@ cmake --build "$LB" -j "$JOBS"
 cp "$LB/loader/vulkan-1.dll" "$OUT/droidvm_vulkan.dll"
 endstep
 
+# ---------------------------------------------------------------- OpenCL (clvk on Turnip Vulkan)
+step "clvk_virtio.dll (OpenCL 3.0 on Vulkan)"
+VK_IMPLIB=$(find "$LB/loader" -maxdepth 2 -name '*vulkan-1*.a' -o -name '*vulkan-1*.lib' | head -n 1)
+[ -n "$VK_IMPLIB" ] || { echo "ERROR: vulkan-1 import library not found under $LB/loader"; exit 1; }
+CB=$SRC/build-clvk-$TAG
+cmake -S "$SRC/clvk" -B "$CB" -G Ninja \
+  -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$PROC \
+  -DCMAKE_C_COMPILER=$PREFIX-clang -DCMAKE_CXX_COMPILER=$PREFIX-clang++ \
+  -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -DWIN32" \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -DWIN32" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-static" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_WERROR=OFF \
+  -DCLVK_EXTERNAL_CLSPV=ON \
+  -DCLVK_COMPILER_AVAILABLE=ON -DCLVK_CLSPV_ONLINE_COMPILER=OFF \
+  -DCLVK_ENABLE_SPIRV_IL=OFF -DCLVK_BUILD_TESTS=OFF \
+  -DCLVK_VULKAN_IMPLEMENTATION=custom \
+  -DVulkan_INCLUDE_DIRS="$VH/include" -DVulkan_LIBRARIES="$VK_IMPLIB"
+cmake --build "$CB" --target OpenCL -j "$JOBS"
+CLVK_DLL=$(find "$CB" -maxdepth 3 -name '*OpenCL*.dll' | head -n 1)
+[ -n "$CLVK_DLL" ] || { echo "ERROR: built clvk OpenCL DLL not found under $CB"; exit 1; }
+cp "$CLVK_DLL" "$OUT/clvk_virtio.dll"
+$PREFIX-strip --strip-debug --strip-unneeded "$OUT/clvk_virtio.dll"
+endstep
+
 # ---------------------------------------------------------------- naming
 if [ "$ARCH" != arm64 ]; then
   # The UMD looks for <name>_x86.dll / <name>_arm64ec.dll next to the native ones.
-  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan; do
+  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan glum_virtio clvk_virtio; do
     mv "$OUT/$f.dll" "$OUT/${f}_$TAG.dll"
   done
 fi
@@ -137,7 +165,7 @@ rm -rf "$OUT/wddm-inc"
 # Every shipped DLL may only import Windows system DLLs: the driver store has no
 # room for mingw runtimes (a missing libz-1.dll silently broke Turnip in build-5).
 for f in "$OUT"/*.dll; do
-  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase)\.dll$' || true)
+  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|opengl32|vulkan-1)\.dll$' || true)
   [ -z "$bad" ] || { echo "ERROR: $f imports non-system DLLs: $bad"; exit 1; }
 done
 ls -la "$OUT"

@@ -1,0 +1,12 @@
+diff --git a/src/freedreno/drm/virtio/virtio_pipe.c b/src/freedreno/drm/virtio/virtio_pipe.c
+--- a/src/freedreno/drm/virtio/virtio_pipe.c
++++ b/src/freedreno/drm/virtio/virtio_pipe.c
+@@ -75,7 +75,7 @@ virtio_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
+       *value = virtio_pipe->chip_id;
+       return 0;
+    case FD_MAX_FREQ:
+-      *value = virtio_dev->vdrm->caps.u.msm.max_freq;
++      *value = virtio_dev->vdrm->caps.u.msm.max_freq ? virtio_dev->vdrm->caps.u.msm.max_freq : 1000000000ULL;
+       return 0;
+    case FD_TIMESTAMP:
+       return query_param(pipe, MSM_PARAM_TIMESTAMP, value);
