@@ -72,9 +72,9 @@ ddk_headers "$D11/include/winddk" >/dev/null
 # the newer ReuseBlob/Primary allocation extensions by private-data size
 # (+12/+32 bytes, adapter.rs), so the two headers are intentionally not synced.
 if [ "$ARCH" = arm64 ]; then
-  LTO="-flto -O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+  LTO="-flto=thin -O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"
 elif [ "$ARCH" = arm64ec ]; then
-  LTO="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+  LTO="-O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"
 else
   LTO="-O3 -DNDEBUG"
 fi
@@ -85,8 +85,10 @@ endstep
 # ---------------------------------------------------------------- D3D12
 step "vkd3d-proton (UMD static libs)"
 VK=$SRC/vkd3d-proton; VKB=$VK/build.umd-$TAG
-if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
-  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.2-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.2-a+fp16+dotprod+rcpc']")
+if [ "$ARCH" = arm64 ]; then
+  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Db_lto=true" "-Db_lto_mode=thin")
+elif [ "$ARCH" = arm64ec ]; then
+  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.4-a+fp16+dotprod+rcpc']")
 else
   VKD3D_ARCH_ARGS=()
 fi
@@ -113,7 +115,7 @@ M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
 if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
-  MESA_ARGS="['-I$WDDM_INC','-march=armv8.2-a+fp16+dotprod+rcpc']"
+  MESA_ARGS="['-I$WDDM_INC','-march=armv8.4-a+fp16+dotprod+rcpc']"
 else
   MESA_ARGS="['-I$WDDM_INC']"
 fi
@@ -134,8 +136,9 @@ step "droidvm_vulkan.dll (Khronos Vulkan-Loader)"
 VH=$SRC/vulkan-headers-install
 [ -d "$VH" ] || { cmake -S "$SRC/Vulkan-Headers" -B "$SRC/build-vh" -G Ninja -DCMAKE_INSTALL_PREFIX="$VH" >/dev/null; cmake --install "$SRC/build-vh" >/dev/null; }
 case $ARCH in
-  arm64|arm64ec) PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc" ;;
-  x86)           PROC=x86;   VL_CFLAGS="-O3 -DNDEBUG" ;;
+  arm64)   PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -flto=thin -march=armv8.4-a+fp16+dotprod+rcpc"; VL_LDFLAGS="-flto=thin" ;;
+  arm64ec) PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"; VL_LDFLAGS="" ;;
+  x86)     PROC=x86;   VL_CFLAGS="-O3 -DNDEBUG"; VL_LDFLAGS="" ;;
 esac
 LB=$SRC/build-vulkan-loader-$TAG
 cmake -S "$SRC/Vulkan-Loader" -B "$LB" -G Ninja \
@@ -143,6 +146,7 @@ cmake -S "$SRC/Vulkan-Loader" -B "$LB" -G Ninja \
   -DCMAKE_C_COMPILER=$PREFIX-clang -DCMAKE_CXX_COMPILER=$PREFIX-clang++ \
   -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS_RELEASE="$VL_CFLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$VL_CFLAGS" \
+  -DCMAKE_SHARED_LINKER_FLAGS="$VL_LDFLAGS" \
   -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DUSE_MASM=OFF -DUSE_GAS=OFF \
   -DVULKAN_HEADERS_INSTALL_DIR="$VH"
 cmake --build "$LB" -j "$JOBS"
