@@ -144,6 +144,38 @@ try {
         }
     }
 
+    # Register clvk OpenCL 3.0 ICD (ARM64 + ARM64EC/x64 via ARM64X forwarder, plus x86 WoW64)
+    # pointing at the active DriverStore package directory.
+    $storeDir = $null
+    $dispClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    foreach ($sub in (Get-ChildItem $dispClass -ErrorAction SilentlyContinue)) {
+        $p = Get-ItemProperty $sub.PSPath -ErrorAction SilentlyContinue
+        if ($p.OpenCLDriverName -and (Test-Path -LiteralPath $p.OpenCLDriverName)) {
+            $storeDir = Split-Path -Parent $p.OpenCLDriverName
+            break
+        }
+    }
+    if (-not $storeDir) {
+        $latest = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository" -Directory -Filter 'virtio_wddm_rs.inf_arm64_*' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($latest) { $storeDir = $latest.FullName }
+    }
+    if ($storeDir) {
+        foreach ($pair in @(
+            @{ Key = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors';            Dll = (Join-Path $storeDir 'clvk_virtio.dll') },
+            @{ Key = 'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenCL\Vendors'; Dll = (Join-Path $storeDir 'clvk_virtio_x86.dll') }
+        )) {
+            if (-not (Test-Path -LiteralPath $pair.Dll)) { continue }
+            if (-not (Test-Path $pair.Key)) { New-Item -Path $pair.Key -Force | Out-Null }
+            $stale = (Get-Item $pair.Key).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*clvk_virtio*' }
+            foreach ($s in $stale) {
+                if ($s -ine $pair.Dll) { Remove-ItemProperty -Path $pair.Key -Name $s -ErrorAction SilentlyContinue }
+            }
+            New-ItemProperty -Path $pair.Key -Name $pair.Dll -PropertyType DWord -Value 0 -Force | Out-Null
+            Write-Host "Registered OpenCL ICD: $($pair.Key)\$($pair.Dll)"
+        }
+    }
+
     # Live GPU hot-restart recovery: spawn a fresh dwm.exe so Windows drops any cached
     # UMD modules from the superseded DriverStore directory and re-issues SET_SCANOUT
     # on the newly started WDDM driver.

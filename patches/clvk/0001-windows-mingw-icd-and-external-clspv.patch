@@ -1,0 +1,335 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 72730ea..86e6ca4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -112,6 +112,8 @@ if (CLVK_BUILD_SPIRV_TOOLS)
+                    ${PROJECT_BINARY_DIR}/external/SPIRV-Tools EXCLUDE_FROM_ALL)
+ endif()
+ 
++option(CLVK_EXTERNAL_CLSPV "Use an external clspv binary instead of building clspv/LLVM in-tree" OFF)
++
+ # clspv
+ if(MSVC)
+     add_compile_options(/wd4574 /wd4668)
+@@ -124,11 +126,13 @@ if (CLVK_COMPILER_AVAILABLE)
+ endif()
+ set(CLSPV_SOURCE_DIR ${PROJECT_SOURCE_DIR}/external/clspv
+     CACHE STRING "Clspv source directory")
+-set(CLSPV_BUILD_SPIRV_DIS OFF)
+-add_subdirectory(${CLSPV_SOURCE_DIR} ${PROJECT_BINARY_DIR}/external/clspv
+-                 EXCLUDE_FROM_ALL)
+-set_target_properties(clspv PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+-                      ${CMAKE_BINARY_DIR})
++if (NOT CLVK_EXTERNAL_CLSPV)
++  set(CLSPV_BUILD_SPIRV_DIS OFF)
++  add_subdirectory(${CLSPV_SOURCE_DIR} ${PROJECT_BINARY_DIR}/external/clspv
++                   EXCLUDE_FROM_ALL)
++  set_target_properties(clspv PROPERTIES RUNTIME_OUTPUT_DIRECTORY
++                        ${CMAKE_BINARY_DIR})
++endif()
+ 
+ option(CLVK_ENABLE_SPIRV_IL "Enable SPIR-V as an intermediate language" ON)
+ # SPIRV-LLVM-Translator
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 613d006..a88685d 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -171,9 +171,14 @@ if (CLVK_CLSPV_ONLINE_COMPILER)
+   endif()
+ else()
+   if (CLVK_COMPILER_AVAILABLE)
+-    add_dependencies(OpenCL-objects clspv)
+-    target_compile_definitions(clvk-config-definitions INTERFACE
+-      DEFAULT_CLSPV_BINARY_PATH="$<TARGET_FILE:clspv>")
++    if (CLVK_EXTERNAL_CLSPV)
++      target_compile_definitions(clvk-config-definitions INTERFACE
++        DEFAULT_CLSPV_BINARY_PATH="clspv.exe")
++    else()
++      add_dependencies(OpenCL-objects clspv)
++      target_compile_definitions(clvk-config-definitions INTERFACE
++        DEFAULT_CLSPV_BINARY_PATH="$<TARGET_FILE:clspv>")
++    endif()
+   endif()
+ endif()
+ 
+@@ -201,6 +206,12 @@ function(CLLibrary target type)
+ endfunction(CLLibrary)
+ 
+ CLLibrary(OpenCL SHARED)
++if (WIN32)
++  target_sources(OpenCL PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/exports.def)
++  if (MINGW)
++    target_link_options(OpenCL PRIVATE -Wl,--kill-at)
++  endif()
++endif()
+ CLLibrary(OpenCL-static STATIC)
+ 
+ if(NOT APPLE)
+diff --git a/src/config.cpp b/src/config.cpp
+index b4b7c00..3bda50a 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -24,6 +24,10 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
+ const config_struct config;
+ 
+ namespace {
+@@ -421,6 +425,25 @@ std::string print_option(config_option_type type, void* val) {
+ void init_config() {
+     parse_env(false);
+     parse_config_file(false);
++#if COMPILER_AVAILABLE && !defined(CLSPV_ONLINE_COMPILER) && defined(_WIN32)
++    if (!config.clspv_path.set) {
++        HMODULE hmod = nullptr;
++        char mod_path[MAX_PATH] = {};
++        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                               reinterpret_cast<LPCSTR>(&init_config), &hmod) &&
++            GetModuleFileNameA(hmod, mod_path, MAX_PATH) > 0) {
++            std::filesystem::path candidate =
++                std::filesystem::path(mod_path).parent_path() / "clspv.exe";
++            if (std::filesystem::exists(candidate)) {
++                auto& opt =
++                    const_cast<config_value<std::string>&>(config.clspv_path);
++                opt.value = candidate.string();
++                opt.set = true;
++            }
++        }
++    }
++#endif
+     print_config();
+ }
+ 
+diff --git a/src/exports.def b/src/exports.def
+new file mode 100644
+index 0000000..db8d9f2
+--- /dev/null
++++ b/src/exports.def
+@@ -0,0 +1,119 @@
++EXPORTS
++    clvk_override_device_max_compute_work_group_count
++    clvk_restore_device_properties
++    clvk_get_config
++    clGetPlatformIDs
++    clGetPlatformInfo
++    clGetDeviceIDs
++    clGetDeviceInfo
++    clBuildProgram
++    clCreateBuffer
++    clCreateCommandQueue
++    clCreateContext
++    clCreateContextFromType
++    clCreateImage2D
++    clCreateImage3D
++    clCreateKernel
++    clCreateKernelsInProgram
++    clCreateProgramWithBinary
++    clCreateProgramWithSource
++    clCreateSampler
++    clEnqueueBarrier
++    clEnqueueCopyBuffer
++    clEnqueueCopyBufferToImage
++    clEnqueueCopyImage
++    clEnqueueCopyImageToBuffer
++    clEnqueueMapBuffer
++    clEnqueueMapImage
++    clEnqueueMarker
++    clEnqueueNDRangeKernel
++    clEnqueueNativeKernel
++    clEnqueueReadBuffer
++    clEnqueueReadImage
++    clEnqueueTask
++    clEnqueueUnmapMemObject
++    clEnqueueWaitForEvents
++    clEnqueueWriteBuffer
++    clEnqueueWriteImage
++    clFinish
++    clFlush
++    clGetCommandQueueInfo
++    clGetContextInfo
++    clGetEventInfo
++    clGetEventProfilingInfo
++    clGetExtensionFunctionAddress
++    clGetImageInfo
++    clGetKernelInfo
++    clGetKernelWorkGroupInfo
++    clGetMemObjectInfo
++    clGetProgramBuildInfo
++    clGetProgramInfo
++    clGetSamplerInfo
++    clGetSupportedImageFormats
++    clReleaseCommandQueue
++    clReleaseContext
++    clReleaseEvent
++    clReleaseKernel
++    clReleaseMemObject
++    clReleaseProgram
++    clReleaseSampler
++    clRetainCommandQueue
++    clRetainContext
++    clRetainEvent
++    clRetainKernel
++    clRetainMemObject
++    clRetainProgram
++    clRetainSampler
++    clSetCommandQueueProperty
++    clSetKernelArg
++    clUnloadCompiler
++    clWaitForEvents
++    clCreateUserEvent
++    clSetUserEventStatus
++    clSetEventCallback
++    clSetMemObjectDestructorCallback
++    clCreateSubBuffer
++    clEnqueueReadBufferRect
++    clEnqueueWriteBufferRect
++    clEnqueueCopyBufferRect
++    clCompileProgram
++    clCreateImage
++    clCreateProgramWithBuiltInKernels
++    clCreateSubDevices
++    clEnqueueBarrierWithWaitList
++    clEnqueueFillBuffer
++    clEnqueueFillImage
++    clEnqueueMarkerWithWaitList
++    clEnqueueMigrateMemObjects
++    clGetExtensionFunctionAddressForPlatform
++    clGetKernelArgInfo
++    clLinkProgram
++    clReleaseDevice
++    clRetainDevice
++    clUnloadPlatformCompiler
++    clCreateCommandQueueWithProperties
++    clCreateSamplerWithProperties
++    clCreatePipe
++    clGetPipeInfo
++    clSVMAlloc
++    clSVMFree
++    clEnqueueSVMFree
++    clEnqueueSVMMemcpy
++    clEnqueueSVMMemFill
++    clEnqueueSVMMap
++    clEnqueueSVMUnmap
++    clSetKernelArgSVMPointer
++    clSetKernelExecInfo
++    clEnqueueSVMMigrateMem
++    clSetDefaultDeviceCommandQueue
++    clCreateProgramWithIL
++    clGetKernelSubGroupInfo
++    clGetDeviceAndHostTimer
++    clGetHostTimer
++    clCloneKernel
++    clSetProgramSpecializationConstant
++    clSetProgramReleaseCallback
++    clSetContextDestructorCallback
++    clCreateBufferWithProperties
++    clCreateImageWithProperties
++    clIcdGetPlatformIDsKHR
+diff --git a/src/program.cpp b/src/program.cpp
+index 595c2ba..56e69e3 100644
+--- a/src/program.cpp
++++ b/src/program.cpp
+@@ -1233,7 +1233,7 @@ cl_build_status cvk_program::do_build_inner_offline(bool build_to_ir,
+     TRACE_FUNCTION("build_to_ir", build_to_ir, "build_from_il", build_from_il,
+                    "build_options", TRACE_STRING(build_options.c_str()));
+     // Compose clspv command-line
+-    std::string cmd{config.clspv_path};
++    std::string cmd = shell_quote_token(config.clspv_path);
+     cmd += " ";
+ 
+     std::string clspv_input_file = append_paths(tmp_folder, "source");
+diff --git a/src/utils.cpp b/src/utils.cpp
+index fc3e0de..19e11cb 100644
+--- a/src/utils.cpp
++++ b/src/utils.cpp
+@@ -17,6 +17,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <string_view>
++#include <vector>
+ 
+ #ifdef __APPLE__
+ #include <unistd.h>
+@@ -74,12 +75,62 @@ char* cvk_mkdtemp(std::string& tmpl) {
+ }
+ 
+ int cvk_exec(const std::string& cmd, std::string* output) {
+-#ifdef WIN32
+-#define popen _popen
+-#define pclose _pclose
+-#endif
+     cvk_info("About to run \"%s\"", cmd.c_str());
+ 
++#ifdef WIN32
++    SECURITY_ATTRIBUTES sa = {};
++    sa.nLength = sizeof(sa);
++    sa.bInheritHandle = TRUE;
++
++    HANDLE read_pipe = nullptr;
++    HANDLE write_pipe = nullptr;
++    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
++        return -1;
++    }
++    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
++
++    STARTUPINFOA si = {};
++    si.cb = sizeof(si);
++    si.dwFlags = STARTF_USESTDHANDLES;
++    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
++    si.hStdOutput = write_pipe;
++    si.hStdError = write_pipe;
++
++    PROCESS_INFORMATION pi = {};
++    std::vector<char> cmd_buf(cmd.begin(), cmd.end());
++    cmd_buf.push_back('\0');
++    BOOL ok = CreateProcessA(nullptr, cmd_buf.data(), nullptr, nullptr, TRUE,
++                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
++    CloseHandle(write_pipe);
++    if (!ok) {
++        CloseHandle(read_pipe);
++        return -1;
++    }
++
++    std::string out;
++    std::array<char, 512> buffer;
++    DWORD nread = 0;
++    while (ReadFile(read_pipe, buffer.data(),
++                    static_cast<DWORD>(buffer.size()), &nread, nullptr) &&
++           nread > 0) {
++        out.append(buffer.data(), nread);
++    }
++    CloseHandle(read_pipe);
++
++    WaitForSingleObject(pi.hProcess, INFINITE);
++    DWORD exit_code = 1;
++    GetExitCodeProcess(pi.hProcess, &exit_code);
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++
++    if (output != nullptr) {
++        *output = std::move(out);
++    }
++
++    int ret = static_cast<int>(exit_code);
++    cvk_info("Return code was: %d", ret);
++    return ret;
++#else
+     std::array<char, 512> buffer;
+     std::string out;
+     std::string cmd_with_err = cmd + " 2>&1";
+@@ -102,9 +153,6 @@ int cvk_exec(const std::string& cmd, std::string* output) {
+     cvk_info("Return code was: %d", ret);
+ 
+     return ret;
+-#ifdef WIN32
+-#undef popen
+-#undef pclose
+ #endif
+ }
+ 

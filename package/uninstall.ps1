@@ -36,5 +36,18 @@ foreach ($vkDll in @(
     }
 }
 
+foreach ($clKey in @(
+    'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors',
+    'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenCL\Vendors'
+)) {
+    if (Test-Path $clKey) {
+        $props = (Get-Item $clKey).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*clvk_virtio*' }
+        foreach ($p in $props) {
+            Remove-ItemProperty -Path $clKey -Name $p -ErrorAction SilentlyContinue
+            Write-Host "Removed OpenCL ICD entry: $clKey\$p"
+        }
+    }
+}
+
 Write-Host 'Rollback finished. Reboot is required.'
 Stop-Transcript | Out-Null

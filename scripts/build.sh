@@ -168,13 +168,39 @@ cmake --build "$LB" -j "$JOBS"
 cp "$LB/loader/vulkan-1.dll" "$OUT/droidvm_vulkan.dll"
 endstep
 
+# ---------------------------------------------------------------- OpenCL (clvk on Turnip Vulkan)
+step "clvk_virtio.dll (OpenCL 3.0 on Vulkan)"
+VK_IMPLIB=$(find "$LB/loader" -maxdepth 2 -name '*vulkan-1*.a' -o -name '*vulkan-1*.lib' | head -n 1)
+[ -n "$VK_IMPLIB" ] || { echo "ERROR: vulkan-1 import library not found under $LB/loader"; exit 1; }
+CB=$SRC/build-clvk-$TAG
+cmake -S "$SRC/clvk" -B "$CB" -G Ninja \
+  -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$PROC \
+  -DCMAKE_C_COMPILER=$PREFIX-clang -DCMAKE_CXX_COMPILER=$PREFIX-clang++ \
+  -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS_RELEASE="$VL_CFLAGS -DWIN32" \
+  -DCMAKE_CXX_FLAGS_RELEASE="$VL_CFLAGS -DWIN32" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_WERROR=OFF \
+  -DCLVK_EXTERNAL_CLSPV=ON \
+  -DCLVK_COMPILER_AVAILABLE=ON -DCLVK_CLSPV_ONLINE_COMPILER=OFF \
+  -DCLVK_ENABLE_SPIRV_IL=OFF -DCLVK_BUILD_TESTS=OFF \
+  -DCLVK_VULKAN_IMPLEMENTATION=custom \
+  -DVulkan_INCLUDE_DIRS="$VH/include" -DVulkan_LIBRARIES="$VK_IMPLIB"
+cmake --build "$CB" --target OpenCL -j "$JOBS"
+CLVK_DLL=$(find "$CB" -maxdepth 3 -name '*OpenCL*.dll' | head -n 1)
+[ -n "$CLVK_DLL" ] || { echo "ERROR: built clvk OpenCL DLL not found under $CB"; exit 1; }
+cp "$CLVK_DLL" "$OUT/clvk_virtio.dll"
+$PREFIX-strip --strip-debug --strip-unneeded "$OUT/clvk_virtio.dll"
+endstep
+
 # ---------------------------------------------------------------- naming & ARM64X empty obj
 if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
   printf '\n' | $PREFIX-clang -x c -c - -o "$OUT/empty_$TAG.obj"
 fi
 if [ "$ARCH" != arm64 ]; then
   # The UMD looks for <name>_x86.dll / <name>_arm64ec.dll next to the native ones.
-  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan glum_virtio; do
+  for f in dx11um_virtio dx12um_virtio vulkan_freedreno droidvm_vulkan glum_virtio clvk_virtio; do
     mv "$OUT/$f.dll" "$OUT/${f}_$TAG.dll"
   done
 fi
@@ -182,7 +208,7 @@ rm -rf "$OUT/wddm-inc"
 # Every shipped DLL may only import Windows system DLLs: the driver store has no
 # room for mingw runtimes (a missing libz-1.dll silently broke Turnip in build-5).
 for f in "$OUT"/*.dll; do
-  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|mfplat|evr|avrt|opengl32)\.dll$' || true)
+  bad=$(llvm-objdump -p "$f" | sed -n 's/^ *DLL Name: //p' | grep -viE '^(api-ms-win-.*|ext-ms-win-.*|kernel32|kernelbase|user32|gdi32|advapi32|version|cfgmgr32|ole32|oleaut32|shell32|shlwapi|ws2_32|dxgi|d3d11|d3d12|dxcore|gdi32full|ntdll|bcrypt|setupapi|winmm|dbghelp|msvcrt|ucrtbase|mfplat|evr|avrt|opengl32|vulkan-1)\.dll$' || true)
   [ -z "$bad" ] || { echo "ERROR: $f imports non-system DLLs: $bad"; exit 1; }
 done
 ls -la "$OUT"
