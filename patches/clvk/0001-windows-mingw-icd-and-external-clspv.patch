@@ -31,7 +31,7 @@ index 72730ea..86e6ca4 100644
  option(CLVK_ENABLE_SPIRV_IL "Enable SPIR-V as an intermediate language" ON)
  # SPIRV-LLVM-Translator
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 613d006..a88685d 100644
+index 613d006..4ac4b78 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -171,9 +171,14 @@ if (CLVK_CLSPV_ONLINE_COMPILER)
@@ -58,13 +58,21 @@ index 613d006..a88685d 100644
  CLLibrary(OpenCL SHARED)
 +if (WIN32)
 +  target_sources(OpenCL PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/exports.def)
-+  if (MINGW)
-+    target_link_options(OpenCL PRIVATE -Wl,--kill-at)
++  if (MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4)
++    target_link_options(OpenCL PRIVATE -Wl,--kill-at -Wl,--enable-stdcall-fixup)
 +  endif()
 +endif()
  CLLibrary(OpenCL-static STATIC)
  
  if(NOT APPLE)
+@@ -232,6 +243,6 @@ else()
+ endif()
+ # Basic install rules
+ install(TARGETS OpenCL DESTINATION .)
+-if (NOT CLVK_CLSPV_ONLINE_COMPILER AND CLVK_COMPILER_AVAILABLE)
++if (NOT CLVK_CLSPV_ONLINE_COMPILER AND CLVK_COMPILER_AVAILABLE AND TARGET clspv)
+   install(TARGETS clspv DESTINATION .)
+ endif()
 diff --git a/src/config.cpp b/src/config.cpp
 index b4b7c00..3bda50a 100644
 --- a/src/config.cpp
@@ -245,10 +253,10 @@ index 595c2ba..56e69e3 100644
  
      std::string clspv_input_file = append_paths(tmp_folder, "source");
 diff --git a/src/utils.cpp b/src/utils.cpp
-index fc3e0de..19e11cb 100644
+index fc3e0de..cd303e5 100644
 --- a/src/utils.cpp
 +++ b/src/utils.cpp
-@@ -17,6 +17,7 @@
+@@ -17,13 +17,14 @@
  #include <cstdio>
  #include <cstdlib>
  #include <string_view>
@@ -256,6 +264,23 @@ index fc3e0de..19e11cb 100644
  
  #ifdef __APPLE__
  #include <unistd.h>
+ #endif
+ 
+ #ifdef WIN32
+-#include <Windows.h>
++#include <windows.h>
+ #include <io.h>
+ #endif
+ 
+@@ -63,7 +64,7 @@ char* cvk_mkdtemp(std::string& tmpl) {
+         return nullptr;
+     }
+ 
+-    if (!CreateDirectory(tmpl.c_str(), nullptr)) {
++    if (!CreateDirectoryA(tmpl.c_str(), nullptr)) {
+         return nullptr;
+     }
+ 
 @@ -74,12 +75,62 @@ char* cvk_mkdtemp(std::string& tmpl) {
  }
  
