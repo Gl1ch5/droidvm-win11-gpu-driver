@@ -131,16 +131,13 @@ WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
 if [ "$ARCH" = arm64 ]; then
   MESA_ARGS="['-I$WDDM_INC','-march=armv8.4-a+fp16+dotprod+rcpc']"
-  MESA_LTO_ARGS=("-Db_lto=true" "-Db_lto_mode=thin")
 elif [ "$ARCH" = arm64ec ]; then
   MESA_ARGS="['-I$WDDM_INC','-fms-extensions','-march=armv8.4-a+fp16+dotprod+rcpc']"
-  MESA_LTO_ARGS=()
 else
   MESA_ARGS="['-I$WDDM_INC']"
-  MESA_LTO_ARGS=()
 fi
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
-  -Doptimization=3 -Db_ndebug=true "${MESA_LTO_ARGS[@]}" \
+  -Doptimization=3 -Db_ndebug=true \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers=freedreno,zink -Dplatforms=windows \
   -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
   -Dgallium-wgl-dll-name=glum_virtio \
