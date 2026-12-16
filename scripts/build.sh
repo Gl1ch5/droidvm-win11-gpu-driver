@@ -78,16 +78,18 @@ ddk_headers "$D11/include/winddk" >/dev/null
 # the newer ReuseBlob/Primary allocation extensions by private-data size
 # (+12/+32 bytes, adapter.rs), so the two headers are intentionally not synced.
 if [ "$ARCH" = arm64 ]; then
-  LTO="-flto -O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+  LTO="-flto=thin -O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"
 elif [ "$ARCH" = arm64ec ]; then
-  LTO="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc"
+  LTO="-O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"
 else
   LTO="-O3 -DNDEBUG"
 fi
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO="$LTO"
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
 if [ "$ARCH" != arm64ec ] && [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
-  MFT_CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC"
+  MFT_ARCH_FLAGS=""
+  [ "$ARCH" = arm64 ] && MFT_ARCH_FLAGS="-march=armv8.4-a+fp16+dotprod+rcpc"
+  MFT_CFLAGS="-O3 -DNDEBUG $MFT_ARCH_FLAGS -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC"
   MFT_SRCS="$D11/mft/droidvm_mft_log.c $D11/mft/droidvm_mft_encoder.c $D11/mft/droidvm_mft_class.c $D11/mft/droidvm_mft_reg.c $D11/vmedia_client.c"
   MFT_LIBS="-lmfplat -lmfuuid -lole32 -luuid -ladvapi32"
   $PREFIX-clang -shared -o "$OUT/mft_h264_encoder_$TAG.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=encoder -I"$D11" -I"$D11/mft" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
@@ -98,8 +100,10 @@ endstep
 # ---------------------------------------------------------------- D3D12
 step "vkd3d-proton (UMD static libs)"
 VK=$SRC/vkd3d-proton; VKB=$VK/build.umd-$TAG
-if [ "$ARCH" = arm64 ] || [ "$ARCH" = arm64ec ]; then
-  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.2-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.2-a+fp16+dotprod+rcpc']")
+if [ "$ARCH" = arm64 ]; then
+  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Db_lto=true" "-Db_lto_mode=thin")
+elif [ "$ARCH" = arm64ec ]; then
+  VKD3D_ARCH_ARGS=("-Dc_args=['-march=armv8.4-a+fp16+dotprod+rcpc']" "-Dcpp_args=['-march=armv8.4-a+fp16+dotprod+rcpc']")
 else
   VKD3D_ARCH_ARGS=()
 fi
@@ -126,14 +130,17 @@ M=$SRC/mesa; MB=$M/build-$TAG
 WDDM_INC=$OUT/wddm-inc; mkdir -p "$WDDM_INC"
 cp "$D11/include/virtio_wddm_uapi.h" "$D11"/include/winddk/*.h "$WDDM_INC/"
 if [ "$ARCH" = arm64 ]; then
-  MESA_ARGS="['-I$WDDM_INC','-march=armv8.2-a+fp16+dotprod+rcpc']"
+  MESA_ARGS="['-I$WDDM_INC','-march=armv8.4-a+fp16+dotprod+rcpc']"
+  MESA_LTO_ARGS=("-Db_lto=true" "-Db_lto_mode=thin")
 elif [ "$ARCH" = arm64ec ]; then
-  MESA_ARGS="['-I$WDDM_INC','-fms-extensions','-march=armv8.2-a+fp16+dotprod+rcpc']"
+  MESA_ARGS="['-I$WDDM_INC','-fms-extensions','-march=armv8.4-a+fp16+dotprod+rcpc']"
+  MESA_LTO_ARGS=()
 else
   MESA_ARGS="['-I$WDDM_INC']"
+  MESA_LTO_ARGS=()
 fi
 [ -f "$MB/build.ninja" ] || meson setup "$MB" "$M" --cross-file "$CROSSFILE" --buildtype release \
-  -Doptimization=3 -Db_ndebug=true \
+  -Doptimization=3 -Db_ndebug=true "${MESA_LTO_ARGS[@]}" \
   -Dvulkan-drivers=freedreno -Dfreedreno-kmds=virtio -Dgallium-drivers=freedreno,zink -Dplatforms=windows \
   -Dllvm=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled \
   -Dgallium-wgl-dll-name=glum_virtio \
@@ -153,8 +160,9 @@ step "droidvm_vulkan.dll (Khronos Vulkan-Loader)"
 VH=$SRC/vulkan-headers-install
 [ -d "$VH" ] || { cmake -S "$SRC/Vulkan-Headers" -B "$SRC/build-vh" -G Ninja -DCMAKE_INSTALL_PREFIX="$VH" >/dev/null; cmake --install "$SRC/build-vh" >/dev/null; }
 case $ARCH in
-  arm64|arm64ec) PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -march=armv8.2-a+fp16+dotprod+rcpc" ;;
-  x86)           PROC=x86;   VL_CFLAGS="-O3 -DNDEBUG" ;;
+  arm64)   PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -flto=thin -march=armv8.4-a+fp16+dotprod+rcpc"; VL_LDFLAGS="-flto=thin" ;;
+  arm64ec) PROC=ARM64; VL_CFLAGS="-O3 -DNDEBUG -march=armv8.4-a+fp16+dotprod+rcpc"; VL_LDFLAGS="" ;;
+  x86)     PROC=x86;   VL_CFLAGS="-O3 -DNDEBUG"; VL_LDFLAGS="" ;;
 esac
 LB=$SRC/build-vulkan-loader-$TAG
 cmake -S "$SRC/Vulkan-Loader" -B "$LB" -G Ninja \
@@ -162,6 +170,7 @@ cmake -S "$SRC/Vulkan-Loader" -B "$LB" -G Ninja \
   -DCMAKE_C_COMPILER=$PREFIX-clang -DCMAKE_CXX_COMPILER=$PREFIX-clang++ \
   -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS_RELEASE="$VL_CFLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$VL_CFLAGS" \
+  -DCMAKE_SHARED_LINKER_FLAGS="$VL_LDFLAGS" \
   -DBUILD_TESTS=OFF -DBUILD_WERROR=OFF -DUSE_MASM=OFF -DUSE_GAS=OFF \
   -DVULKAN_HEADERS_INSTALL_DIR="$VH"
 cmake --build "$LB" -j "$JOBS"
@@ -179,7 +188,7 @@ cmake -S "$SRC/clvk" -B "$CB" -G Ninja \
   -DCMAKE_RC_COMPILER=$PREFIX-windres -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS_RELEASE="$VL_CFLAGS -DWIN32" \
   -DCMAKE_CXX_FLAGS_RELEASE="$VL_CFLAGS -DWIN32" \
-  -DCMAKE_SHARED_LINKER_FLAGS="-static" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-static $VL_LDFLAGS" \
   -DBUILD_SHARED_LIBS=OFF \
   -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DSPIRV_WERROR=OFF \
   -DCLVK_EXTERNAL_CLSPV=ON \

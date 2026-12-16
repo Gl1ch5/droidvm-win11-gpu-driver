@@ -77,7 +77,16 @@ try {
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDelay /t REG_DWORD /d 10 /f | Out-Null
     reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v TdrDdiDelay /t REG_DWORD /d 20 /f | Out-Null
     [Environment]::SetEnvironmentVariable('VDRM_WDDM_VIRTUAL_TIMEOUT_MS', '20000', 'Machine')
-    Write-Host 'Applied TDR timeout defaults (TdrDelay=10s, TdrDdiDelay=20s).'
+    # Optimize DXVK + Mesa/Turnip for Adreno tile-based GPU (GMEM tiler mode, GPL precompile,
+    # cached dynamic constant/vertex/index buffers, 2-frame latency pipelining, single-file shader cache)
+    $dxvkCacheDir = Join-Path $env:ProgramData 'DroidVM\dxvk-cache'
+    New-Item -ItemType Directory -Force $dxvkCacheDir | Out-Null
+    [Environment]::SetEnvironmentVariable('DXVK_STATE_CACHE', '1', 'Machine')
+    [Environment]::SetEnvironmentVariable('DXVK_STATE_CACHE_PATH', $dxvkCacheDir, 'Machine')
+    [Environment]::SetEnvironmentVariable('MESA_DISK_CACHE_SINGLE_FILE', '1', 'Machine')
+    [Environment]::SetEnvironmentVariable('MESA_SHADER_CACHE_MAX_SIZE', '4G', 'Machine')
+    [Environment]::SetEnvironmentVariable('DXVK_CONFIG', 'dxvk.tilerMode = True; dxvk.enableGraphicsPipelineLibrary = True; d3d11.cachedDynamicResources = cvi; dxgi.maxFrameLatency = 2', 'Machine')
+    Write-Host 'Applied TDR timeout and Adreno DXVK/Mesa performance defaults.'
 
     # Record existing virtio_wddm_rs.inf packages BEFORE adding the new one.
     # Never /uninstall the live device first (which can leave PCI\VEN_1AF4&DEV_1050
