@@ -137,6 +137,11 @@ try {
     Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_arm64ec.dll') (Join-Path $sys32 'droidvm_vulkan_arm64ec.dll')
     Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan.dll')         (Join-Path $sys32 'vulkan-1.dll')
     Install-SystemDll (Join-Path $drvDir 'droidvm_vulkan_x86.dll')     (Join-Path $wow64 'vulkan-1.dll')
+    # Vulkan-Loader calls LoadLibrary without LOAD_WITH_ALTERED_SEARCH_PATH on the DriverStore
+    # ARM64X forwarder vulkan_freedreno.dll, so its forwarded targets must be discoverable in System32
+    # for both native ARM64 and x64 (ARM64EC) Vulkan & OpenCL (clvk) apps.
+    Install-SystemDll (Join-Path $drvDir 'vulkan_freedreno_arm64.dll')   (Join-Path $sys32 'vulkan_freedreno_arm64.dll')
+    Install-SystemDll (Join-Path $drvDir 'vulkan_freedreno_arm64ec.dll') (Join-Path $sys32 'vulkan_freedreno_arm64ec.dll')
 
     # Clean stale manual Khronos\Vulkan\Drivers entries pointing at superseded virtio_wddm_rs packages
     # so WDDM VulkanDriverName / VulkanDriverNameWow stay the single clean source (no duplicate GPUs).

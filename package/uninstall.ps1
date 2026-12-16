@@ -28,6 +28,8 @@ foreach ($vkDll in @(
     (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'),
     (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64.dll'),
     (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64ec.dll'),
+    (Join-Path $env:SystemRoot 'System32\vulkan_freedreno_arm64.dll'),
+    (Join-Path $env:SystemRoot 'System32\vulkan_freedreno_arm64ec.dll'),
     (Join-Path $env:SystemRoot 'SysWOW64\vulkan-1.dll')
 )) {
     if (Test-Path -LiteralPath $vkDll) {
