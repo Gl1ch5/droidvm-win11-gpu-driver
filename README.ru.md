@@ -130,6 +130,8 @@
 
 ## Сборка
 
+[Локальная сборка драйвера ядра ARM64 через WSL 2](docs/WSL.md#русский) · на основе PR #5 от @realryo1.
+
 Всё делает [`.github/workflows/build.yml`](.github/workflows/build.yml):
 Linux (llvm-mingw, Rust nightly, meson) собирает бинарники, Windows-раннер
 делает каталог (Inf2Cat), подписывает (signtool) и собирает установщик

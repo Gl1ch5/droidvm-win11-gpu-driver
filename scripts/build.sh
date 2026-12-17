@@ -24,7 +24,11 @@ esac
 CROSSFILE=$ROOT/cross/$CROSS.ini
 SDKINC=$WINSDK/sdk/Include/$SDKVER
 # resolve via llvm-mingw clang itself (PATH may hold ccache wrappers)
-MINGWINC=$($PREFIX-clang -print-resource-dir | sed "s#/lib/clang/.*##")/generic-w64-mingw32/include
+if [[ ${KMD_ONLY:-0} == 1 ]]; then
+  [[ $ARCH == arm64 ]] || { echo 'KMD requires ARCH=arm64' >&2; exit 1; }
+else
+  MINGWINC=$($PREFIX-clang -print-resource-dir | sed "s#/lib/clang/.*##")/generic-w64-mingw32/include
+fi
 
 step() { echo "::group::$ARCH: $*"; }
 endstep() { echo "::endgroup::"; }
@@ -68,6 +72,7 @@ PY
   cp "$K/target-diag/aarch64-pc-windows-msvc/release/virtio_gpu_wddm_rs.dll" "$OUT/virtio_wddm_rs_diag.sys"
   endstep
 fi
+if [[ ${KMD_ONLY:-0} == 1 ]]; then exit 0; fi
 UAPI=$(dirname "$OUT")/arm64/include/virtio_wddm_uapi.h
 
 # ---------------------------------------------------------------- D3D11

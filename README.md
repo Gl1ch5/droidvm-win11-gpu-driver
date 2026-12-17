@@ -126,6 +126,8 @@ The authors' build script is not published, so:
 
 ## Building
 
+[Build the ARM64 kernel driver locally with WSL 2](docs/WSL.md) · adapted from @realryo1’s PR #5.
+
 Everything is done by [`.github/workflows/build.yml`](.github/workflows/build.yml):
 Linux (llvm-mingw, Rust nightly, meson) builds the binaries, a Windows runner
 creates the catalog (Inf2Cat), signs it (signtool) and builds the installer
@@ -274,6 +276,8 @@ licenses. Selling this build is prohibited.
   (или из секрета `SIGN_PFX_BASE64`/`SIGN_PFX_PASSWORD`).
 
 ## Сборка
+
+[Локальная сборка драйвера ядра ARM64 через WSL 2](docs/WSL.md#русский) · на основе PR #5 от @realryo1.
 
 Всё делает [`.github/workflows/build.yml`](.github/workflows/build.yml):
 Linux (llvm-mingw, Rust nightly, meson) собирает бинарники, Windows-раннер
