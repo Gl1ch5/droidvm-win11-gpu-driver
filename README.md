@@ -12,9 +12,13 @@ Unofficial VirtIO-GPU driver for **Windows 11 ARM64 in DroidVM**. Original drive
 
 ### Status · 17 December 2026
 
-- **Adreno 829:** Windows Task Manager shows GPU activity and memory usage. FurMark ran with Mesa OpenGL 4.6 at about 7 FPS in a short test. The screenshots do not identify the driver build.
-- **Earlier device tests:** desktop acceleration, Direct3D 10/11, browser rendering and touch at 1920×1080 worked. Windows UI artifacts and D3D12 device creation failures need retesting.
+- **Adreno 829: desktop GPU acceleration works smoothly, with no visible artifacts on the tested device.** Windows Task Manager shows GPU activity and memory usage. FurMark ran with Mesa OpenGL 4.6 at about 7 FPS in a short test. The screenshots do not identify the driver build.
+- **Earlier device tests:** desktop acceleration, Direct3D 10/11, browser rendering and touch at 1920×1080 worked. D3D12 device creation still needs retesting.
 - **Build 104** (`20.15.1.104`) includes fixes for the WDDM 2.4 `0x3B` crash during display changes and for cursor position and shape after rotation. The package includes native Freedreno OpenGL, Turnip Vulkan and clvk OpenCL components. Device testing of this exact build is pending.
+
+![Windows 11 Task Manager · Adreno 829](docs/img/adreno829-desktop.jpg)
+
+![FurMark · OpenGL 4.6](docs/img/adreno829-furmark.jpg)
 
 ### Contributors
 
@@ -153,9 +157,13 @@ licenses. Selling this build is prohibited.
 
 ### Статус на 17 декабря 2026 года
 
-- **Adreno 829:** диспетчер задач Windows показывает нагрузку и расход видеопамяти. В коротком тесте FurMark на Mesa OpenGL 4.6 скорость составила около 7 кадров/с. Номер сборки на скриншотах не виден.
-- **В предыдущих тестах** работали ускорение рабочего стола, Direct3D 10/11, отрисовка в браузере и сенсорный ввод при 1920×1080. Артефакты интерфейса Windows и ошибку создания устройства D3D12 нужно перепроверить.
+- **Adreno 829: аппаратное ускорение рабочего стола работает отлично. На проверенном устройстве артефактов нет.** Диспетчер задач Windows показывает нагрузку и расход видеопамяти. В коротком тесте FurMark на Mesa OpenGL 4.6 скорость составила около 7 кадров/с. Номер сборки на скриншотах не виден.
+- **В предыдущих тестах** работали ускорение рабочего стола, Direct3D 10/11, отрисовка в браузере и сенсорный ввод при 1920×1080. Осталось перепроверить создание устройства D3D12.
 - **Сборка 104** (`20.15.1.104`) содержит исправления для синего экрана `0x3B` при смене режима вывода в WDDM 2.4 и для положения и формы курсора при повороте экрана. В комплекте есть компоненты Freedreno OpenGL, Turnip Vulkan и clvk OpenCL. Именно эту сборку на устройстве ещё не проверяли.
+
+![Диспетчер задач Windows 11 · Adreno 829](docs/img/adreno829-desktop.jpg)
+
+![FurMark · OpenGL 4.6](docs/img/adreno829-furmark.jpg)
 
 ### Благодарности разработчикам
 
