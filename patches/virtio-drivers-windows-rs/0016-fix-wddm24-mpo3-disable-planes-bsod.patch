@@ -1,0 +1,51 @@
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+index 138352e..e151458 100644
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -276,6 +276,11 @@ pub unsafe extern "C" fn driver_entry(
+     initial_data.DxgkDdiUpdateMonitorLinkInfo = Some(update_monitor_link_info);
+     initial_data.DxgkDdiSetTimingsFromVidPn = Some(set_timings_from_vidpn);
+     initial_data.DxgkDdiSetTargetAdjustedColorimetry = Some(set_target_adjusted_colorimetry);
++    // Required on WDDM 2.2+ even with SupportMultiPlaneOverlay = 0: Windows 11 DxgkDestroyAllocation
++    // -> ADAPTER_DISPLAY::DisableMPOPlanes -> VidSchSetVidPnSourceAddressWithMultiPlaneOverlay3
++    // unconditionally invokes DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 at DIRQL
++    // (0x3B / 0x80000003 CFG NULL-PC BSOD in dwm.exe if unset).
++    initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 = Some(set_vidpn_source_address_with_multiplane_overlay3);
+ 
+     // WDDM2.2
+     //initial_data.DxgkDdiCreateHwContext = Some(create_hw_context);
+@@ -2112,6 +2117,34 @@ unsafe extern "C" fn set_vidpn_source_address_with_multiplane_overlay2(adapter:
+     STATUS::NOT_IMPLEMENTED.to_u32()
+ }
+ 
++unsafe extern "C" fn set_vidpn_source_address_with_multiplane_overlay3(
++    _adapter: HANDLE,
++    arg: *mut DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3,
++) -> NTSTATUS {
++    // Runs at DIRQL inside VidSchiExecuteMmIoFlipMultiPlaneOverlayAtISR:
++    // must stay lock-free, allocation-free, and log-free on the disable-planes path.
++    if arg.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++    let arg = unsafe { &*arg };
++    let count = arg.PlaneCount as usize;
++    if count == 0 {
++        return STATUS::SUCCESS.to_u32();
++    }
++    if arg.ppPlanes.is_null() {
++        return STATUS::INVALID_PARAMETER.to_u32();
++    }
++
++    let planes = slice_from_raw_parts(arg.ppPlanes, count);
++    if planes.iter().all(|&plane| {
++        plane.is_null() || unsafe { ((*plane).InputFlags.__bindgen_anon_1.Value & 1) == 0 }
++    }) {
++        return STATUS::SUCCESS.to_u32();
++    }
++
++    STATUS::NOT_IMPLEMENTED.to_u32()
++}
++
+ unsafe extern "C" fn power_runtime_set_device_handle(adapter: HANDLE, power_runtime: HANDLE) -> NTSTATUS {
+     error!("{}: not implemented", function!());
+     STATUS::NOT_IMPLEMENTED.to_u32()
