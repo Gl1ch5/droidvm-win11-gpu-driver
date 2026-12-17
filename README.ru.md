@@ -1,47 +1,25 @@
-# droidvm-gpu-build
+# DroidVM GPU · Windows 11 ARM64
 
-[English](README.md) | **Русский**
+[English](README.md#english) · **Русский**
 
-**Неофициальная** автоматическая сборка видеодрайвера VirtIO-GPU для
-**Windows 11 ARM64** в виртуальной машине [DroidVM](https://github.com/Droid-VM)
-(проверялась под Snapdragon 8 Gen 5 / Adreno 829).
+## Русский
 
-> ⚠️ Это **не** официальный релиз. Драйвер написали **anonymix007** и
-> **команда DroidVM**; этот репозиторий только собирает их открытые исходники
-> через GitHub Actions и упаковывает в установщик. Ошибки сборки/упаковки —
-> на совести этого репозитория, а не авторов драйвера. Не пишите авторам
-> баг-репорты по этой сборке.
->
-> Распространяется бесплатно, **не для продажи**. Без каких-либо гарантий.
+Неофициальный драйвер VirtIO-GPU для **Windows 11 ARM64 в DroidVM**. Авторы исходного драйвера — **anonymix007 и команда DroidVM**.
 
-## Статус (3 ноября 2026, build-42)
+**[Скачать сборку 104](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/releases/tag/build-104)** · [Оригинальный релиз](https://github.com/KhanhNguyen9872/droidvm-win11-gpu-driver/releases/tag/build-104) · [Журнал тестов](docs/STATUS.md)
 
-Сборка доведена до работы именно под нашу связку: **DroidVM (dev 3348830) на
-Snapdragon 8 Gen 5 / Adreno 829, Windows 11 ARM64**. Тест — в DroidVM на
-реальном устройстве.
+> Сборку KhanhNguyen9872 публикуем без изменений и пересборки. В установщике указаны «Qualcomm Adreno 750 GPU Driver» и «Qualcomm Incorporated», но это **не официальный релиз Qualcomm**. Сначала сделайте копию диска ВМ. Установщик добавляет тестовый сертификат в доверенные и включает TESTSIGNING.
 
-![Диспетчер задач: Qualcomm Adreno 829 (DroidVM) в Windows 11 ARM64](docs/img/task-manager-adreno829.jpg)
+### Статус на 17 декабря 2026 года
 
-*Диспетчер задач в Windows 11 ARM64 под DroidVM: GPU — Qualcomm Adreno 829, build-37.*
+- **Adreno 829:** диспетчер задач Windows показывает нагрузку и расход видеопамяти. В коротком тесте FurMark на Mesa OpenGL 4.6 скорость составила около 7 кадров/с. Номер сборки на скриншотах не виден.
+- **В предыдущих тестах** работали ускорение рабочего стола, Direct3D 10/11, отрисовка в браузере и сенсорный ввод при 1920×1080. Артефакты интерфейса Windows и ошибку создания устройства D3D12 нужно перепроверить.
+- **Сборка 104** (`20.15.1.104`) содержит исправления для синего экрана `0x3B` при смене режима вывода в WDDM 2.4 и для положения и формы курсора при повороте экрана. В комплекте есть компоненты Freedreno OpenGL, Turnip Vulkan и clvk OpenCL. Именно эту сборку на устройстве ещё не проверяли.
 
-**Работает (проверено на устройстве):**
-- аппаратное ускорение рабочего стола: `dwm.exe` рисует через наш DirectX 11
-  драйвер → DXVK → Vulkan (Turnip) → GPU Adreno 829 телефона;
-- DirectX 11 / 10 приложения, уровень **D3D 11_1** (dxdiag: 11_1 … 9_1);
-- Chrome / Edge на GPU, видео YouTube 4K идёт почти без лагов;
-- прозрачность и эффекты Windows 11, Диспетчер задач видит GPU (3D-нагрузка, VRAM);
-- касание при разрешении 1920x1080 в DroidVM.
+### Благодарности разработчикам
 
-**Известные проблемы:**
-- артефакты в элементах самой Windows: белые прямоугольники вместо части
-  системного текста и мусор по рамкам классических окон (браузер, видео и
-  DirectX-программы рисуются чисто). Оптимизации Turnip, ClearType, тени, MPO
-  таймауты, шаг строки 256 байт и некэшируемое отображение памяти уже исключены;
-  ищем дальше (подробности — [docs/STATUS.md](docs/STATUS.md));
-- **DirectX 12 не создаётся** (`vkd3d_create_device failed`) — DX12-игры пока не идут;
-- **DirectX 9** — отдельного драйвера нет, такие программы идут программно (WARP);
-- **OpenGL нет** — планируется (Mesa Zink: OpenGL поверх нашего Vulkan);
-- Vulkan-приложения напрямую ещё не проверялись.
+- [Nguyễn Văn Khánh (@KhanhNguyen9872)](https://github.com/KhanhNguyen9872) — сборка 104, [OpenGL и OpenCL](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/14), [исправление сбоя WDDM](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/15) и [поворота курсора](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/17).
+- [@realryo1](https://github.com/realryo1) — [исправление пути Vulkan ICD](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/2) и предложения по [повороту экрана](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/3), [декодированию видео](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/4) и [DirectX 11 для x64](https://github.com/Gl1ch5/droidvm-win11-gpu-driver/pull/6).
 
 ### Что сделано поверх исходников авторов (для DroidVM dev)
 - `vulkan_freedreno.dll` слинкован статически (иначе не грузился: libz/libwinpthread);
@@ -76,6 +54,7 @@ Snapdragon 8 Gen 5 / Adreno 829, Windows 11 ARM64**. Тест — в DroidVM н�
 | `DroidVM-GPU-Setup.exe` | установщик: ставит тестовый сертификат и драйвер, предлагает перезагрузку |
 | `DroidVM-GPU-Uninstall.exe` | откат: удаляет драйвер, сертификат, выключает TESTSIGNING (если его включил установщик) |
 | `DroidVM-GPU-driver.zip` | тот же пакет для ручной установки через `pnputil` |
+| `DroidVM-GPU-Logs.cmd` | необязательный скрипт; отправляет логи и может передавать дампы на grzxk.ru |
 | `SHA256SUMS.txt` | контрольные суммы |
 
 ## Установка
@@ -93,8 +72,7 @@ Snapdragon 8 Gen 5 / Adreno 829, Windows 11 ARM64**. Тест — в DroidVM н�
      Secure Boot это невозможно);
    - ставит драйвер через `pnputil /add-driver ... /install`;
    - предлагает перезагрузку.
-4. После перезагрузки в «Диспетчере устройств» должен появиться
-   «Qualcomm Adreno 829 (DroidVM, unofficial build)» (до build-37 — «VirtIO GPU 3D controller»).
+4. После перезагрузки проверьте версию в диспетчере устройств: `20.15.1.104`.
 5. Режим графики DroidVM — **Native Context** (см. настройки выше). Режим
    **Vulkan** (Venus) в этой сборке не поддерживается.
 
@@ -104,7 +82,7 @@ Snapdragon 8 Gen 5 / Adreno 829, Windows 11 ARM64**. Тест — в DroidVM н�
 
 Любой из способов, затем перезагрузка:
 
-- «Параметры → Приложения → Установленные приложения → DroidVM GPU driver → Удалить»;
+- «Параметры → Приложения → Установленные приложения → Qualcomm Adreno 750 GPU Driver → Удалить»;
 - `DroidVM-GPU-Uninstall.exe`;
 - вручную (PowerShell от администратора):
   ```powershell
@@ -158,8 +136,6 @@ scripts/setup-winsdk.sh winsdk
 scripts/fetch-sources.sh
 ARCH=arm64 scripts/build.sh      # результат в out/arm64
 ```
-
-План: артефакты A8xx → DirectX 12 → OpenGL (Zink) → ARM64EC (x64-игры) → x86 (32-битные игры).
 
 ## Лицензия
 
