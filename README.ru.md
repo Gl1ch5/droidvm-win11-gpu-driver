@@ -16,9 +16,17 @@
 - **В предыдущих тестах** работали ускорение рабочего стола, Direct3D 10/11, отрисовка в браузере и сенсорный ввод при 1920×1080. Осталось перепроверить создание устройства D3D12.
 - **Сборка 104** (`20.15.1.104`) содержит исправления для синего экрана `0x3B` при смене режима вывода в WDDM 2.4 и для положения и формы курсора при повороте экрана. В комплекте есть компоненты Freedreno OpenGL, Turnip Vulkan и clvk OpenCL. Именно эту сборку на устройстве ещё не проверяли.
 
-![Диспетчер задач Windows 11 · Adreno 829](docs/img/adreno829-desktop.jpg)
+### Скриншоты
 
-![FurMark · OpenGL 4.6](docs/img/adreno829-furmark.jpg)
+<a href="docs/img/adreno829-youtube.jpg"><img src="docs/img/adreno829-youtube.jpg" width="100%" alt="YouTube в Windows 11"></a>
+
+<a href="docs/img/adreno829-desktop.jpg"><img src="docs/img/adreno829-desktop.jpg" width="100%" alt="Рабочий стол Windows 11"></a>
+
+<a href="docs/img/adreno829-task-manager.jpg"><img src="docs/img/adreno829-task-manager.jpg" width="100%" alt="Диспетчер задач · нагрузка на GPU"></a>
+
+<a href="docs/img/adreno829-gpu.jpg"><img src="docs/img/adreno829-gpu.jpg" width="100%" alt="Температура GPU"></a>
+
+<a href="docs/img/adreno829-furmark.jpg"><img src="docs/img/adreno829-furmark.jpg" width="100%" alt="FurMark · OpenGL 4.6"></a>
 
 ### Благодарности разработчикам
 
