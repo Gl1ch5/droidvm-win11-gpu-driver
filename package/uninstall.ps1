@@ -28,11 +28,26 @@ foreach ($vkDll in @(
     (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'),
     (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64.dll'),
     (Join-Path $env:SystemRoot 'System32\droidvm_vulkan_arm64ec.dll'),
+    (Join-Path $env:SystemRoot 'System32\vulkan_freedreno_arm64.dll'),
+    (Join-Path $env:SystemRoot 'System32\vulkan_freedreno_arm64ec.dll'),
     (Join-Path $env:SystemRoot 'SysWOW64\vulkan-1.dll')
 )) {
     if (Test-Path -LiteralPath $vkDll) {
         Remove-Item -LiteralPath $vkDll -Force -ErrorAction SilentlyContinue
         Write-Host "Removed $vkDll"
+    }
+}
+
+foreach ($clKey in @(
+    'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors',
+    'HKLM:\SOFTWARE\WOW6432Node\Khronos\OpenCL\Vendors'
+)) {
+    if (Test-Path $clKey) {
+        $props = (Get-Item $clKey).Property | Where-Object { $_ -like '*virtio_wddm_rs*' -or $_ -like '*clvk_virtio*' }
+        foreach ($p in $props) {
+            Remove-ItemProperty -Path $clKey -Name $p -ErrorAction SilentlyContinue
+            Write-Host "Removed OpenCL ICD entry: $clKey\$p"
+        }
     }
 }
 

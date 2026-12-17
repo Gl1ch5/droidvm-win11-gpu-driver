@@ -29,6 +29,8 @@ dx12um_virtio.dll = 1,,
 vulkan_freedreno.dll = 1,,
 droidvm_vulkan.dll = 1,,
 glum_virtio.dll = 1,,
+clvk_virtio.dll = 1,,
+clspv.exe = 1,,
 freedreno_icd.aarch64.json = 1,,
 ;@EXTRA_SOURCEDISKSFILES@
 
@@ -48,6 +50,8 @@ dx12um_virtio.dll,,,0
 vulkan_freedreno.dll,,,0
 droidvm_vulkan.dll,,,0
 glum_virtio.dll,,,0
+clvk_virtio.dll,,,0
+clspv.exe,,,0
 freedreno_icd.aarch64.json,,,0
 ;@EXTRA_USERMODE_FILES@
 
@@ -93,6 +97,7 @@ HKR,, OpenGLDriverName,            %REG_MULTI_SZ%, %13%\glum_virtio.dll
 HKR,, OpenGLFlags,                 %REG_DWORD%,    0x00000003
 HKR,, OpenGLVersion,               %REG_DWORD%,    0x00001000
 HKR,, VulkanDriverName,            %REG_SZ%,       %13%\freedreno_icd.aarch64.json
+HKR,, OpenCLDriverName,            %REG_SZ%,       %13%\clvk_virtio.dll
 HKR,, D3D12Enable,                 %REG_DWORD%,    1
 HKR,, D3D12FeatureLevelOverride,   %REG_DWORD%,    0
 HKR,, HardwareInformation.AdapterString, %REG_BINARY%, 51,00,75,00,61,00,6c,00,63,00,6f,00,6d,00,6d,00,28,00,52,00,29,00,20,00,41,00,64,00,72,00,65,00,6e,00,6f,00,28,00,54,00,4d,00,29,00,20,00,47,00,50,00,55,00,00,00

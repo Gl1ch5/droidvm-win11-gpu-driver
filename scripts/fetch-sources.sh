@@ -62,10 +62,31 @@ fi
 clone https://github.com/KhronosGroup/Vulkan-Headers Vulkan-Headers "$VULKAN_SDK_TAG"
 clone https://github.com/KhronosGroup/Vulkan-Loader Vulkan-Loader "$VULKAN_SDK_TAG"
 
+# clvk (OpenCL 3.0 on Turnip Vulkan) + pinned headers/SPIRV-Tools + clspv reflection headers
+clone_commit() { # url dir sha
+  [ -d "$2/.git" ] && return
+  mkdir -p "$2"
+  git -C "$2" init -q
+  git -C "$2" remote add origin "$1"
+  git -C "$2" fetch -q --depth 1 origin "$3"
+  git -C "$2" checkout -q FETCH_HEAD
+}
+clone_commit https://github.com/kpet/clvk clvk "$CLVK_COMMIT"
+clone_commit https://github.com/KhronosGroup/OpenCL-Headers clvk/external/OpenCL-Headers "$OPENCL_HEADERS_COMMIT"
+clone_commit https://github.com/KhronosGroup/SPIRV-Headers clvk/external/SPIRV-Headers "$SPIRV_HEADERS_COMMIT"
+clone_commit https://github.com/KhronosGroup/SPIRV-Tools clvk/external/SPIRV-Tools "$SPIRV_TOOLS_COMMIT"
+clone_commit https://github.com/google/clspv clvk/external/clspv "$CLSPV_COMMIT"
+for p in "$ROOT"/patches/clvk/*.patch; do
+  [ -f "$p" ] || continue
+  if git -C clvk apply --check "$p" 2>/dev/null; then git -C clvk apply "$p"
+  elif git -C clvk apply --reverse --check "$p" 2>/dev/null; then :
+  else echo "ERROR: patch $p does not apply"; exit 1; fi
+done
+
 # Record exact revisions for the release notes.
 {
   for d in virtio-drivers-windows-rs virtio-d3d11 virtio-d3d11/thirdparty/dxvk virtio-d3d12 \
-           vkd3d-proton "$D" mesa Vulkan-Loader Vulkan-Headers; do
+           vkd3d-proton "$D" mesa Vulkan-Loader Vulkan-Headers clvk clvk/external/clspv; do
     echo "- $d: $(git -C "$d" remote get-url origin) @ $(git -C "$d" rev-parse --short=12 HEAD)"
   done
 } > "$SRC/REVISIONS.md"

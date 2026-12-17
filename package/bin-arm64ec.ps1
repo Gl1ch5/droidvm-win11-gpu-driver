@@ -13,7 +13,8 @@ $ecDlls = @(
     'dx12um_virtio_arm64ec.dll',
     'vulkan_freedreno_arm64ec.dll',
     'droidvm_vulkan_arm64ec.dll',
-    'glum_virtio_arm64ec.dll'
+    'glum_virtio_arm64ec.dll',
+    'clvk_virtio_arm64ec.dll'
 )
 foreach ($d in $ecDlls) {
     $src = Join-Path $ecOut $d
@@ -93,7 +94,8 @@ try {
         'dx12um_virtio',
         'vulkan_freedreno',
         'droidvm_vulkan',
-        'glum_virtio'
+        'glum_virtio',
+        'clvk_virtio'
     )
 
     $extraFiles = New-Object System.Collections.Generic.List[string]

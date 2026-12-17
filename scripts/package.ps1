@@ -14,7 +14,11 @@ New-Item -ItemType Directory -Force $drv, $dist | Out-Null
 # ---- collect binaries
 $a64 = Join-Path $root 'bin\bin-arm64\out\arm64'
 Copy-Item "$a64\virtio_wddm_rs.sys", "$a64\dx11um_virtio.dll", "$a64\dx12um_virtio.dll", `
-          "$a64\vulkan_freedreno.dll", "$a64\droidvm_vulkan.dll", "$a64\glum_virtio.dll" $drv
+          "$a64\vulkan_freedreno.dll", "$a64\droidvm_vulkan.dll", "$a64\glum_virtio.dll", `
+          "$a64\clvk_virtio.dll" $drv
+$clspv = Join-Path $root 'bin\bin-clspv\clspv.exe'
+if (-not (Test-Path -LiteralPath $clspv)) { throw "Missing clspv.exe: $clspv" }
+Copy-Item $clspv (Join-Path $drv 'clspv.exe') -Force
 Copy-Item package\freedreno_icd.aarch64.json $drv
 
 # ---- INF
@@ -59,7 +63,7 @@ function Sign($files) {
     & $signtool.FullName sign /fd SHA256 /f $pfx /p $pw $files
     if ($LASTEXITCODE) { throw "signtool failed on $files" }
 }
-Sign (Get-ChildItem $drv -Include *.sys, *.dll -Recurse).FullName
+Sign (Get-ChildItem $drv -Include *.sys, *.dll, *.exe -Recurse).FullName
 
 & $inf2cat.FullName /driver:$drv /os:10_GE_ARM64 /uselocaltime
 if ($LASTEXITCODE) { throw 'Inf2Cat failed' }
