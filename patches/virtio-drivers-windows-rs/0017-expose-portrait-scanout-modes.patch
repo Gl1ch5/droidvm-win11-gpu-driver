@@ -1,0 +1,33 @@
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 6b107c8..dc0728b 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -1505,6 +1505,28 @@ impl VidPnOutput {
+             }
+         }
+ 
++        // Also expose swapped (portrait/rotated-aspect) native scanout modes capped by the
++        // host-configured bounding box (same pixel budget, e.g. 1080x1920 on a 1920x1080 host).
++        // Selecting a native portrait resolution keeps Windows in DMDO_0 (Identity) while crosvm
++        // resizes the scanout to portrait, so touch, mouse, trackpad, and cursor all stay aligned.
++        let (swap_w, swap_h) = (max_h, max_w);
++        if swap_w != max_w && swap_w >= 480 && swap_h >= 480 && !resolutions.contains(&(swap_w, swap_h)) {
++            resolutions.push((swap_w, swap_h));
++        }
++        for &(num, den) in &[(3u32, 4u32), (1u32, 2u32)] {
++            let sw = ((swap_w * num) / den) & !7;
++            let sh = ((swap_h * num) / den) & !7;
++            if sw >= 480 && sh >= 480 && sw <= swap_w && sh <= swap_h && !resolutions.contains(&(sw, sh)) {
++                resolutions.push((sw, sh));
++            }
++        }
++        for &(w, h) in STANDARD_RESOLUTIONS {
++            let cand = if max_w >= max_h { (h, w) } else { (w, h) };
++            if cand.0 <= swap_w && cand.1 <= swap_h && !resolutions.contains(&cand) {
++                resolutions.push(cand);
++            }
++        }
++
+         let mut modes = Vec::with_capacity(resolutions.len() * hz_list.len());
+         for (width, height) in resolutions {
+             for &refresh_rate in &hz_list {
