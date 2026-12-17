@@ -231,7 +231,7 @@ index 138352e..ee0517a 100644
 +            let ctx = unsafe { &*ctx_ptr };
 +            if !ctx.hAllocation.is_null() {
 +                let alloc = check_handle_arc!(ctx.hAllocation: Allocation);
-+                let addr = unsafe { ctx.SegmentAddress.QuadPart } as u64;
++                let addr = unsafe { ctx.__bindgen_anon_2.SegmentAddress.QuadPart } as u64;
 +                return match gpu.queue_scanout_mpo3(source, &alloc, addr, present_id) {
 +                    Ok(()) => STATUS::SUCCESS,
 +                    Err(e) => e.0,
