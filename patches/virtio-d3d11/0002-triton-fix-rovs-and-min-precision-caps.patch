@@ -1,0 +1,32 @@
+diff --git a/thirdparty/triton/src/virtio/neptune/triton/tritonDDI.c b/thirdparty/triton/src/virtio/neptune/triton/tritonDDI.c
+index 92cab35..b6cdb34 100644
+--- a/thirdparty/triton/src/virtio/neptune/triton/tritonDDI.c
++++ b/thirdparty/triton/src/virtio/neptune/triton/tritonDDI.c
+@@ -1095,10 +1095,12 @@ TRITON_LAYER_EXPORT HRESULT APIENTRY tritonGetCaps(
+          * rasterization tier).  All three are backed by the host.  The
+          * typed-UAV-load claim is backed per-format by UAV_READS in
+          * tritonTranslateFormatSupport -- keep the two in sync. */
++        /* Do NOT advertise D3D11DDICAPS_SHADER_ROVS: Turnip has no
++         * VK_EXT_fragment_shader_interlock, and Direct2D/DWM/XAML select
++         * ROV compositing shaders when ROVs are reported. */
+         pCaps->Caps = D3D11DDICAPS_SHADER_COMPUTE_PLUS_RAW_AND_STRUCTURED_BUFFERS_IN_SHADER_4_X |
+                       D3D11DDICAPS_SHADER_SPECIFIED_STENCIL_REF |
+-                      D3D11DDICAPS_SHADER_TYPED_UAV_LOAD_ADDITIONAL_FORMATS |
+-                      D3D11DDICAPS_SHADER_ROVS;
++                      D3D11DDICAPS_SHADER_TYPED_UAV_LOAD_ADDITIONAL_FORMATS;
+         break;
+     }
+     case D3D11_1DDICAPS_D3D11_OPTIONS: {
+@@ -1132,8 +1134,10 @@ TRITON_LAYER_EXPORT HRESULT APIENTRY tritonGetCaps(
+          * ever reaches the host. */
+         D3D11_DDI_SHADER_MIN_PRECISION_SUPPORT_DATA *pCaps =
+             (D3D11_DDI_SHADER_MIN_PRECISION_SUPPORT_DATA *)pArgs->pData;
+-        pCaps->PixelShaderMinPrecision    = D3D11_DDI_SHADER_MIN_PRECISION_16_BIT;
+-        pCaps->AllOtherStagesMinPrecision = D3D11_DDI_SHADER_MIN_PRECISION_16_BIT;
++        /* Promote min16float to fp32 in the D3D11 runtime before tritonBuildDxbc
++         * / DXVK (avoids ISG1/OSG1 + 16-bit DWM/Direct2D shader glitches). */
++        pCaps->PixelShaderMinPrecision    = 0;
++        pCaps->AllOtherStagesMinPrecision = 0;
+         break;
+     }
+     case D3D11DDICAPS_3DPIPELINESUPPORT: {
