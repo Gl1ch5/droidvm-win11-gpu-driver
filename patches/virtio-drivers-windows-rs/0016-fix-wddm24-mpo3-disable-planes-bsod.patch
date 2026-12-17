@@ -1,29 +1,194 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index d9808dc..8b56775 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -591,22 +591,38 @@ impl DxgkInterface {
+                     context.interface.queue_dpc();
+                     true as _
+                 },
+-                Interrupt::VSync(addrs) => {
+-                    for (i, addr) in addrs.iter().enumerate() {
+-                        let Some(addr) = addr else {
++                Interrupt::VSync(scanouts) => {
++                    for (i, scanout) in scanouts.iter().enumerate() {
++                        let Some(scanout) = scanout else {
+                             continue;
+                         };
+ 
+-                        //trace!("{}: vsync {} for addr {:x}", function!(), i, unsafe { addr.QuadPart as u64 });
+-
+                         let mut interrupt: DXGKARGCB_NOTIFY_INTERRUPT_DATA = unsafe { zeroed() };
+-                        interrupt.InterruptType = DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC;
++                        if let Some(present_id) = scanout.present_id {
++                            let mut vsync_info: DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 = unsafe { zeroed() };
++                            vsync_info.LayerIndex = 0;
++                            vsync_info.PresentId = present_id;
++                            let (counter, freq) = wdk::wdm::ke_query_performance_counter();
++
++                            interrupt.InterruptType = DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2;
++                            let vsync = unsafe { interrupt.__bindgen_anon_1.CrtcVsyncWithMultiPlaneOverlay2.as_mut() };
++                            vsync.VidPnTargetId = i as u32;
++                            vsync.PhysicalAdapterMask = 1;
++                            vsync.MultiPlaneOverlayVsyncInfoCount = 1;
++                            vsync.pMultiPlaneOverlayVsyncInfo = &mut vsync_info;
++                            vsync.GpuFrequency = freq;
++                            vsync.GpuClockCounter = counter;
++
++                            context.interface.notify_interrupt(interrupt);
++                        } else {
++                            interrupt.InterruptType = DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC;
+ 
+-                        let vsync = unsafe { interrupt.__bindgen_anon_1.CrtcVsync.as_mut() };
+-                        vsync.VidPnTargetId = i as u32;
+-                        vsync.PhysicalAddress = *addr;
++                            let vsync = unsafe { interrupt.__bindgen_anon_1.CrtcVsync.as_mut() };
++                            vsync.VidPnTargetId = i as u32;
++                            vsync.PhysicalAddress = scanout.addr;
+ 
+-                        context.interface.notify_interrupt(interrupt);
++                            context.interface.notify_interrupt(interrupt);
++                        }
+                     }
+ 
+                     context.interface.queue_dpc();
+@@ -1676,12 +1692,18 @@ impl Engine {
+     */
+ }
+ 
++#[derive(Clone, Copy, Debug)]
++pub struct VSyncScanout {
++    pub addr: PHYSICAL_ADDRESS,
++    pub present_id: Option<u64>,
++}
++
+ #[derive(Debug)]
+ pub enum Interrupt {
+     DmaCompleted(Engine, u32),
+     DmaPreempted(Engine, u32, u32),
+     DmaFaulted(Engine, u32),
+-    VSync([Option<PHYSICAL_ADDRESS>; 16]),
++    VSync([Option<VSyncScanout>; 16]),
+ }
+ 
+ impl Adapter {
+@@ -2000,6 +2022,8 @@ impl Adapter {
+             rect_widths,
+             rect_heights,
+             addrs,
++            present_ids: [const { AtomicU64::new(0) }; 16],
++            mpo3_active: [const { AtomicBool::new(false) }; 16],
+             flipq,
+             vsync_enabled,
+             chan,
+@@ -4058,7 +4082,9 @@ impl Adapter {
+     pub fn control_interrupt(&self, interrupt: DXGK_INTERRUPT_TYPE, enabled: bool) {
+         trace!("{}", function!());
+         match interrupt {
+-            DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC => {
++            DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC
++            | DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY
++            | DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 => {
+                 self.flip_timer.as_ref().unwrap().inner.vsync_enabled.store(enabled, Ordering::SeqCst);
+             },
+             _ => {
+@@ -4068,20 +4094,56 @@ impl Adapter {
+     }
+ 
+     pub fn queue_scanout(&self, source: D3DDDI_VIDEO_PRESENT_SOURCE_ID, alloc: &Arc<Allocation>, addr: u64) -> Result<(), NtStatus> {
++        self.queue_scanout_inner(source, alloc, addr, None)
++    }
++
++    pub fn queue_scanout_mpo3(
++        &self,
++        source: D3DDDI_VIDEO_PRESENT_SOURCE_ID,
++        alloc: &Arc<Allocation>,
++        addr: u64,
++        present_id: u64,
++    ) -> Result<(), NtStatus> {
++        self.queue_scanout_inner(source, alloc, addr, Some(present_id))
++    }
++
++    fn queue_scanout_inner(
++        &self,
++        source: D3DDDI_VIDEO_PRESENT_SOURCE_ID,
++        alloc: &Arc<Allocation>,
++        addr: u64,
++        present_id: Option<u64>,
++    ) -> Result<(), NtStatus> {
+         trace!("{}", function!());
+         let state = check_state!(self)?;
+         let targets = self.targets_for_source(source)?;
+ 
+         for &scanout in targets {
+             let weak = Arc::downgrade(alloc);
+-            if let Some((dropped_addr, dropped_alloc)) = state.outputs[scanout as usize].as_ref().unwrap().flipq.force_push((weak, addr)) {
+-                warn!("{}: dropped scanout: {:?}", function!(), dropped_alloc);
+-            }
++            let _ = state.outputs[scanout as usize]
++                .as_ref()
++                .unwrap()
++                .flipq
++                .force_push((weak, addr, present_id));
+         }
+ 
+         Ok(())
+     }
+ 
++    pub fn update_present_id(&self, source: D3DDDI_VIDEO_PRESENT_SOURCE_ID, present_id: u64) -> Result<(), NtStatus> {
++        let targets = self.targets_for_source(source)?;
++        if let Some(flip_timer) = self.flip_timer.as_ref() {
++            for &scanout in targets {
++                let idx = scanout as usize;
++                if idx < 16 {
++                    flip_timer.inner.present_ids[idx].store(present_id, Ordering::Release);
++                    flip_timer.inner.mpo3_active[idx].store(true, Ordering::Release);
++                }
++            }
++        }
++        Ok(())
++    }
++
+     pub fn update_active_present_path(&self, present_path: &D3DKMDT_VIDPN_PRESENT_PATH) -> Result<(), NtStatus> {
+         trace!("{}", function!());
+         let state = check_state!(self)?;
 diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
-index 138352e..e151458 100644
+index 138352e..ee0517a 100644
 --- a/gpu-wddm/src/lib.rs
 +++ b/gpu-wddm/src/lib.rs
-@@ -276,6 +276,11 @@ pub unsafe extern "C" fn driver_entry(
+@@ -276,6 +276,12 @@ pub unsafe extern "C" fn driver_entry(
      initial_data.DxgkDdiUpdateMonitorLinkInfo = Some(update_monitor_link_info);
      initial_data.DxgkDdiSetTimingsFromVidPn = Some(set_timings_from_vidpn);
      initial_data.DxgkDdiSetTargetAdjustedColorimetry = Some(set_target_adjusted_colorimetry);
-+    // Required on WDDM 2.2+ even with SupportMultiPlaneOverlay = 0: Windows 11 DxgkDestroyAllocation
-+    // -> ADAPTER_DISPLAY::DisableMPOPlanes -> VidSchSetVidPnSourceAddressWithMultiPlaneOverlay3
-+    // unconditionally invokes DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 at DIRQL
-+    // (0x3B / 0x80000003 CFG NULL-PC BSOD in dwm.exe if unset).
++    // Required on WDDM 2.3+ even with SupportMultiPlaneOverlay = 0: Windows 11
++    // DxgkDestroyAllocation -> ADAPTER_DISPLAY::DisableMPOPlanes unconditionally invokes
++    // DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 at DIRQL (0x3B / 0x80000003 BSOD
++    // if unset). Registering MPO3 also sets DXGADAPTER::bSupportsMPO3 = 1, so we must
++    // handle both disable-planes and single-plane primary flips (Plane 0) here.
 +    initial_data.DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 = Some(set_vidpn_source_address_with_multiplane_overlay3);
  
      // WDDM2.2
      //initial_data.DxgkDdiCreateHwContext = Some(create_hw_context);
-@@ -2112,6 +2117,34 @@ unsafe extern "C" fn set_vidpn_source_address_with_multiplane_overlay2(adapter:
+@@ -1917,7 +1923,9 @@ unsafe extern "C" fn control_interrupt2(adapter: HANDLE, interrupt_control: DXGK
+     let gpu = check_handle!(adapter: Adapter);
+ 
+     let enable = match interrupt_control.InterruptType {
+-        DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC => {
++        DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC
++        | DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY
++        | DXGK_INTERRUPT_TYPE::DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 => {
+             unsafe { interrupt_control.__bindgen_anon_1.CrtcVsyncState == DXGK_CRTC_VSYNC_STATE::DXGK_VSYNC_ENABLE }
+         },
+         _ => {
+@@ -2112,6 +2120,68 @@ unsafe extern "C" fn set_vidpn_source_address_with_multiplane_overlay2(adapter:
      STATUS::NOT_IMPLEMENTED.to_u32()
  }
  
 +unsafe extern "C" fn set_vidpn_source_address_with_multiplane_overlay3(
-+    _adapter: HANDLE,
++    adapter: HANDLE,
 +    arg: *mut DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3,
 +) -> NTSTATUS {
-+    // Runs at DIRQL inside VidSchiExecuteMmIoFlipMultiPlaneOverlayAtISR:
-+    // must stay lock-free, allocation-free, and log-free on the disable-planes path.
++    // Runs at DIRQL inside KeSynchronizeExecution (VidSchiExecuteMmIoFlipMultiPlaneOverlayAtISR):
++    // must stay lock-free, allocation-free, and log-free on the hot/disable paths.
 +    if arg.is_null() {
 +        return STATUS::INVALID_PARAMETER.to_u32();
 +    }
@@ -37,15 +202,113 @@ index 138352e..e151458 100644
 +    }
 +
 +    let planes = slice_from_raw_parts(arg.ppPlanes, count);
-+    if planes.iter().all(|&plane| {
-+        plane.is_null() || unsafe { ((*plane).InputFlags.__bindgen_anon_1.Value & 1) == 0 }
-+    }) {
-+        return STATUS::SUCCESS.to_u32();
++    let mut enabled_plane: Option<&DXGK_MULTIPLANE_OVERLAY_PLANE3> = None;
++    for &plane_ptr in planes {
++        if plane_ptr.is_null() {
++            continue;
++        }
++        let plane = unsafe { &*plane_ptr };
++        if unsafe { (plane.InputFlags.__bindgen_anon_1.Value & 1) != 0 } {
++            if enabled_plane.is_some() {
++                return STATUS::NOT_IMPLEMENTED.to_u32();
++            }
++            enabled_plane = Some(plane);
++        }
 +    }
 +
-+    STATUS::NOT_IMPLEMENTED.to_u32()
++    // All planes disabled (e.g. ADAPTER_DISPLAY::DisableMPOPlanes during rotation / teardown).
++    let Some(plane) = enabled_plane else {
++        return STATUS::SUCCESS.to_u32();
++    };
++
++    let gpu = check_handle!(adapter: Adapter);
++    let source = arg.VidPnSourceId;
++    let present_id = plane.PresentId;
++
++    if plane.ContextCount > 0 && !plane.ppContextData.is_null() {
++        let ctx_ptr = unsafe { *plane.ppContextData };
++        if !ctx_ptr.is_null() {
++            let ctx = unsafe { &*ctx_ptr };
++            if !ctx.hAllocation.is_null() {
++                let alloc = check_handle_arc!(ctx.hAllocation: Allocation);
++                let addr = unsafe { ctx.SegmentAddress.QuadPart } as u64;
++                return match gpu.queue_scanout_mpo3(source, &alloc, addr, present_id) {
++                    Ok(()) => STATUS::SUCCESS,
++                    Err(e) => e.0,
++                }.to_u32();
++            }
++        }
++    }
++
++    // Attribute/PresentId-only update without a new primary allocation.
++    let _ = gpu.update_present_id(source, present_id);
++    STATUS::SUCCESS.to_u32()
 +}
 +
  unsafe extern "C" fn power_runtime_set_device_handle(adapter: HANDLE, power_runtime: HANDLE) -> NTSTATUS {
      error!("{}: not implemented", function!());
      STATUS::NOT_IMPLEMENTED.to_u32()
+diff --git a/gpu-wddm/src/vidpn.rs b/gpu-wddm/src/vidpn.rs
+index 6b107c8..2a106fb 100644
+--- a/gpu-wddm/src/vidpn.rs
++++ b/gpu-wddm/src/vidpn.rs
+@@ -1007,8 +1007,10 @@ pub struct FlipTimerContext {
+     pub rect_widths: [AtomicU32; 16],
+     pub rect_heights: [AtomicU32; 16],
+     pub addrs: [AtomicU64; 16],
++    pub present_ids: [AtomicU64; 16],
++    pub mpo3_active: [AtomicBool; 16],
+     //pub addrs: [(AtomicU64, AtomicPtr<Allocation>); 16],
+-    pub flipq: [Option<Arc<ArrayQueue<(Weak<Allocation>, u64)>>>; 16],
++    pub flipq: [Option<Arc<ArrayQueue<(Weak<Allocation>, u64, Option<u64>)>>>; 16],
+     pub vsync_enabled: AtomicBool,
+     pub chan: GpuChannel,
+ }
+@@ -1036,10 +1038,17 @@ impl FlipTimerContext {
+             );
+             if !due { continue; }
+ 
+-            let Some((weak, addr)) = q.pop() else {
++            let Some((weak, addr, present_id_opt)) = q.pop() else {
+                 let addr = self.addrs[i].load(Ordering::Acquire);
+-                //let addr = self.addrs[i].0.load(Ordering::Acquire);
+-                scanouts[i] = Some(PHYSICAL_ADDRESS { QuadPart: addr as i64 });
++                let present_id = if self.mpo3_active[i].load(Ordering::Acquire) {
++                    Some(self.present_ids[i].load(Ordering::Acquire))
++                } else {
++                    None
++                };
++                scanouts[i] = Some(VSyncScanout {
++                    addr: PHYSICAL_ADDRESS { QuadPart: addr as i64 },
++                    present_id,
++                });
+                 /*
+                 let alloc = self.addrs[i].1.load(Ordering::SeqCst) as *const Allocation;
+                 if !alloc.is_null() {
+@@ -1069,7 +1078,16 @@ impl FlipTimerContext {
+ 
+             //self.addrs[i].0.store(addr, Ordering::Release);
+             self.addrs[i].store(addr, Ordering::Release);
+-            scanouts[i] = Some(PHYSICAL_ADDRESS { QuadPart: addr as i64 });
++            if let Some(pid) = present_id_opt {
++                self.present_ids[i].store(pid, Ordering::Release);
++                self.mpo3_active[i].store(true, Ordering::Release);
++            } else {
++                self.mpo3_active[i].store(false, Ordering::Release);
++            }
++            scanouts[i] = Some(VSyncScanout {
++                addr: PHYSICAL_ADDRESS { QuadPart: addr as i64 },
++                present_id: present_id_opt,
++            });
+ 
+             let Some(alloc) = weak.upgrade() else {
+                 error!("{}: allocation no longer exists: strong {}, weak {}", function!(), weak.strong_count(), weak.weak_count());
+@@ -1446,7 +1464,7 @@ pub struct VidPnOutput {
+     pub edid: Box<Edid>,
+     pub current_mode: Option<usize>,
+     pub modes: Vec<MonitorMode>,
+-    pub flipq: Arc<ArrayQueue<(Weak<Allocation>, u64)>>,
++    pub flipq: Arc<ArrayQueue<(Weak<Allocation>, u64, Option<u64>)>>,
+     pub cursor: SpinMutex<Option<Cursor>>,
+     // pub framebuffer: Option<(NonZero<u32>, Box<[u8]>)>, // res_id, buf
+ }
