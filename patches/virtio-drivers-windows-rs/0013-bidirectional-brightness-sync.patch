@@ -1,0 +1,251 @@
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+index 34326b8..8e21a4c 100644
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -1110,6 +1110,51 @@ static THERMAL_WAKE_PTR: AtomicPtr<KeEvent> = AtomicPtr::new(null_mut());
+ static BRIGHTNESS_SUPPORTED: AtomicBool = AtomicBool::new(false);
+ static BRIGHTNESS_CURRENT_PCT: AtomicU32 = AtomicU32::new(70);
+ static BRIGHTNESS_PENDING_PCT: AtomicI32 = AtomicI32::new(-1);
++static BRIGHTNESS_ECHO_UNTIL_QPC: AtomicU64 = AtomicU64::new(0);
++static BRIGHTNESS_BOOT_SYNC_DONE: AtomicBool = AtomicBool::new(false);
++
++#[repr(C)]
++struct NtIoStatusBlock {
++    status_or_ptr: usize,
++    information: usize,
++}
++
++#[repr(C)]
++struct DisplayBrightnessIoctl {
++    display_policy: u8,
++    ac_brightness: u8,
++    dc_brightness: u8,
++}
++
++#[link(name = "ntoskrnl")]
++unsafe extern "system" {
++    fn ZwCreateFile(
++        file_handle: *mut PVOID,
++        desired_access: u32,
++        object_attributes: *mut wdk::wdm::OBJECT_ATTRIBUTES,
++        io_status_block: *mut NtIoStatusBlock,
++        allocation_size: *const i64,
++        file_attributes: u32,
++        share_access: u32,
++        create_disposition: u32,
++        create_options: u32,
++        ea_buffer: PVOID,
++        ea_length: u32,
++    ) -> i32;
++    fn ZwDeviceIoControlFile(
++        file_handle: PVOID,
++        event: PVOID,
++        apc_routine: PVOID,
++        apc_context: PVOID,
++        io_status_block: *mut NtIoStatusBlock,
++        io_control_code: u32,
++        input_buffer: PVOID,
++        input_buffer_length: u32,
++        output_buffer: PVOID,
++        output_buffer_length: u32,
++    ) -> i32;
++    fn ZwClose(handle: PVOID) -> i32;
++}
+ 
+ pub fn host_brightness_supported() -> bool {
+     BRIGHTNESS_SUPPORTED.load(Ordering::Acquire)
+@@ -1130,10 +1175,17 @@ pub fn host_brightness_current() -> u8 {
+ }
+ 
+ pub fn host_brightness_request_set(pct: u8) {
+     let clamped = pct.min(100) as u32;
+     BRIGHTNESS_CURRENT_PCT.store(clamped, Ordering::Release);
++    if !BRIGHTNESS_BOOT_SYNC_DONE.load(Ordering::Acquire) {
++        return;
++    }
++    let (now, _) = ke_query_performance_counter();
++    if now < BRIGHTNESS_ECHO_UNTIL_QPC.load(Ordering::Acquire) {
++        return;
++    }
+     BRIGHTNESS_PENDING_PCT.store(clamped as i32, Ordering::Release);
+     let wake = THERMAL_WAKE_PTR.load(Ordering::Acquire);
+     if !wake.is_null() {
+         unsafe { (*wake).set(); }
+     }
+@@ -1142,7 +1195,10 @@ pub fn host_brightness_request_set(pct: u8) {
+ fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
+     if ke_get_current_irql() != 0 || drm_size < size_of::<HostBrightnessCaps>() as u32 {
+         return;
+     }
++    BRIGHTNESS_BOOT_SYNC_DONE.store(false, Ordering::Release);
++    BRIGHTNESS_PENDING_PCT.store(-1, Ordering::Release);
++    BRIGHTNESS_ECHO_UNTIL_QPC.store(0, Ordering::Release);
+     let req = CapsetInfo {
+         version: DROIDVM_BRIGHTNESS_GET_MAGIC,
+         size: drm_size,
+@@ -1161,22 +1217,131 @@ fn probe_host_brightness_now(chan: &GpuChannel, drm_size: u32) {
+     BRIGHTNESS_SUPPORTED.store(false, Ordering::Release);
+ }
+ 
+-fn drain_pending_brightness(chan: &GpuChannel, drm_size: u32) {
++fn push_windows_lcd_brightness(pct: u8) -> bool {
++    if ke_get_current_irql() != 0 {
++        return false;
++    }
++    const GENERIC_READ_WRITE_SYNC: u32 = 0xC010_0000;
++    const OBJ_CASE_INSENSITIVE_KERNEL: u32 = 0x0000_0240;
++    const FILE_SHARE_RW: u32 = 0x0000_0003;
++    const FILE_OPEN: u32 = 1;
++    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
++    const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
++
++    let mut path_buf: [u16; 7] = [
++        b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16,
++        b'L' as u16, b'C' as u16, b'D' as u16,
++    ];
++    let mut ustr = wdk::wdm::UNICODE_STRING {
++        Length: (path_buf.len() * 2) as u16,
++        MaximumLength: (path_buf.len() * 2) as u16,
++        Buffer: path_buf.as_mut_ptr(),
++    };
++    let mut oa: wdk::wdm::OBJECT_ATTRIBUTES = unsafe { zeroed() };
++    oa.Length = size_of::<wdk::wdm::OBJECT_ATTRIBUTES>() as u32;
++    oa.ObjectName = &mut ustr;
++    oa.Attributes = OBJ_CASE_INSENSITIVE_KERNEL;
++
++    let mut handle: PVOID = null_mut();
++    let mut iosb = NtIoStatusBlock { status_or_ptr: 0, information: 0 };
++    let open_st = unsafe {
++        ZwCreateFile(
++            &mut handle,
++            GENERIC_READ_WRITE_SYNC,
++            &mut oa,
++            &mut iosb,
++            core::ptr::null(),
++            0,
++            FILE_SHARE_RW,
++            FILE_OPEN,
++            FILE_SYNCHRONOUS_IO_NONALERT,
++            null_mut(),
++            0,
++        )
++    };
++    if open_st < 0 || handle.is_null() {
++        return false;
++    }
++
++    let clamped = pct.min(100);
++    let mut req = DisplayBrightnessIoctl {
++        display_policy: 3, // DISPLAYPOLICY_BOTH
++        ac_brightness: clamped,
++        dc_brightness: clamped,
++    };
++    // Suppress all multi-step smooth-transition callbacks from monitor.sys for 1.5s
++    // so intermediate ramp steps are never echoed back to Android.
++    let (now, freq) = ke_query_performance_counter();
++    let window = freq.saturating_mul(3) / 2;
++    BRIGHTNESS_ECHO_UNTIL_QPC.store(now.saturating_add(window), Ordering::Release);
++    BRIGHTNESS_CURRENT_PCT.store(clamped as u32, Ordering::Release);
++    let ioctl_st = unsafe {
++        ZwDeviceIoControlFile(
++            handle,
++            null_mut(),
++            null_mut(),
++            null_mut(),
++            &mut iosb,
++            IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
++            (&mut req as *mut DisplayBrightnessIoctl).cast(),
++            size_of::<DisplayBrightnessIoctl>() as u32,
++            null_mut(),
++            0,
++        )
++    };
++    unsafe { ZwClose(handle); }
++    ioctl_st >= 0
++}
++
++fn sync_host_brightness_to_windows(chan: &GpuChannel, drm_size: u32, force: bool) {
++    if ke_get_current_irql() != 0
++        || !BRIGHTNESS_SUPPORTED.load(Ordering::Acquire)
++        || drm_size < size_of::<HostBrightnessCaps>() as u32
++    {
++        return;
++    }
++    let req = CapsetInfo {
++        version: DROIDVM_BRIGHTNESS_GET_MAGIC,
++        size: drm_size,
++    };
++    if let Ok(buf) = chan.get_capset(CapsetId::Drm, &req) {
++        if buf.len() >= size_of::<HostBrightnessCaps>() {
++            let parsed = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const HostBrightnessCaps) };
++            if parsed.magic == DROIDVM_BRIGHTNESS_MAGIC && parsed.supported != 0 {
++                // Skip when the Android panel is asleep/off (raw_current == 0):
++                // syncing 0% into Windows triggers a screen-off/on brightness loop.
++                if parsed.raw_max > 0 && parsed.raw_current == 0 {
++                    return;
++                }
++                let host_pct = parsed.current_pct.clamp(1, 100) as u8;
++                let cur_pct = BRIGHTNESS_CURRENT_PCT.load(Ordering::Acquire).min(100) as u8;
++                if force || host_pct.abs_diff(cur_pct) >= 2 {
++                    let _ = push_windows_lcd_brightness(host_pct);
++                }
++            }
++        }
++    }
++}
++
++fn drain_pending_brightness(chan: &GpuChannel, drm_size: u32) -> bool {
+     if ke_get_current_irql() != 0 || drm_size < size_of::<HostBrightnessCaps>() as u32 {
+-        return;
++        return false;
+     }
++    let mut sent = false;
+     loop {
+         let pct = BRIGHTNESS_PENDING_PCT.swap(-1, Ordering::AcqRel);
+         if pct < 0 {
+             break;
+         }
+         let clamped = (pct as u32).min(100);
+         let req = CapsetInfo {
+             version: DROIDVM_BRIGHTNESS_SET_PREFIX | clamped,
+             size: drm_size,
+         };
+         let _ = chan.get_capset(CapsetId::Drm, &req);
++        sent = true;
+     }
++    sent
+ }
+ 
+ fn load_cached_thermal() -> HostThermalCaps {
+@@ -1267,17 +1432,28 @@ impl ThermalWorker {
+         let state_ptr: *mut ThermalWorkerState = &mut *state;
+         fn worker_main(ctx: &mut ThermalWorkerState) {
+             // Wait up to 2s after StartDevice before initial warm-up poll, or wake early on brightness set.
+             let _ = ctx.wake.wait(NtTime::relative_ms(2000));
+             if !ctx.stop.load(Ordering::Acquire) {
+-                drain_pending_brightness(&ctx.chan, ctx.drm_size);
++                // Pull host Android brightness into Windows first so boot-time
++                // Windows power policy defaults do not clobber the phone panel.
++                sync_host_brightness_to_windows(&ctx.chan, ctx.drm_size, true);
++                BRIGHTNESS_BOOT_SYNC_DONE.store(true, Ordering::Release);
++                let _ = drain_pending_brightness(&ctx.chan, ctx.drm_size);
+                 let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
+             }
++            let mut suppress_polls: u32 = 0;
+             while !ctx.stop.load(Ordering::Acquire) {
+-                let _ = ctx.wake.wait(NtTime::infinite());
++                let _ = ctx.wake.wait(NtTime::relative_ms(1000));
+                 if ctx.stop.load(Ordering::Acquire) {
+                     break;
+                 }
+-                drain_pending_brightness(&ctx.chan, ctx.drm_size);
++                if drain_pending_brightness(&ctx.chan, ctx.drm_size) {
++                    suppress_polls = 3;
++                } else if suppress_polls > 0 {
++                    suppress_polls -= 1;
++                } else {
++                    sync_host_brightness_to_windows(&ctx.chan, ctx.drm_size, false);
++                }
+                 let _ = poll_host_thermal_now(&ctx.chan, ctx.drm_size);
+             }
+         }

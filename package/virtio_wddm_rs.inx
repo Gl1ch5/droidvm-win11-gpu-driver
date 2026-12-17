@@ -28,6 +28,7 @@ dx11um_virtio.dll = 1,,
 dx12um_virtio.dll = 1,,
 vulkan_freedreno.dll = 1,,
 droidvm_vulkan.dll = 1,,
+glum_virtio.dll = 1,,
 freedreno_icd.aarch64.json = 1,,
 ;@EXTRA_SOURCEDISKSFILES@
 
@@ -46,6 +47,7 @@ dx11um_virtio.dll,,,0
 dx12um_virtio.dll,,,0
 vulkan_freedreno.dll,,,0
 droidvm_vulkan.dll,,,0
+glum_virtio.dll,,,0
 freedreno_icd.aarch64.json,,,0
 ;@EXTRA_USERMODE_FILES@
 
@@ -71,11 +73,11 @@ AddReg = VirtioGpu_Service_AddReg
 [VirtioGpu_Service_AddReg]
 ; bring-up diagnostics (diag build) only open this key, they do not create it
 HKR, "Parameters\Bringup",, 0x00000010
-; DroidVM crosvm without virtio-gpu feature 7: DRM blob pool = last 64 MiB of 3 GiB RAM (0x13c000000)
-; 0x00010003 = DWORD + NOCLOBBER: reinstall keeps values set by the app
-HKR, "Parameters", PoolBaseLow,  0x00010003, 0x3c000000
-HKR, "Parameters", PoolBaseHigh, 0x00010003, 0x00000001
-HKR, "Parameters", PoolSizeMiB,  0x00010003, 64
+; Default DRM blob pool = DroidVM r568 12 GiB RAM + 1024 MiB drm-host-mb + 320 MiB media-host-mb (0x32c000000)
+; 0x00010003 = DWORD + NOCLOBBER: reinstall keeps values set in registry
+HKR, "Parameters", PoolBaseLow,  0x00010003, 0x2c000000
+HKR, "Parameters", PoolBaseHigh, 0x00010003, 0x00000003
+HKR, "Parameters", PoolSizeMiB,  0x00010003, 1024
 
 [VirtioGpu_EventLog_Inst]
 AddReg = VirtioGpu_EventLog_Inst.AddReg
@@ -87,9 +89,18 @@ HKR,,TypesSupported,%REG_DWORD%,7
 [VirtioGpu_DeviceSettings]
 ; Slots: D3D9 (empty -> Windows uses D3D9On12), D3D10, D3D11, D3D12
 HKR,, UserModeDriverName,          %REG_MULTI_SZ%, <>,%13%\dx11um_virtio.dll,%13%\dx11um_virtio.dll,%13%\dx12um_virtio.dll
+HKR,, OpenGLDriverName,            %REG_MULTI_SZ%, %13%\glum_virtio.dll
+HKR,, OpenGLFlags,                 %REG_DWORD%,    0x00000003
+HKR,, OpenGLVersion,               %REG_DWORD%,    0x00001000
 HKR,, VulkanDriverName,            %REG_SZ%,       %13%\freedreno_icd.aarch64.json
 HKR,, D3D12Enable,                 %REG_DWORD%,    1
 HKR,, D3D12FeatureLevelOverride,   %REG_DWORD%,    0
+HKR,, HardwareInformation.AdapterString, %REG_BINARY%, 51,00,75,00,61,00,6c,00,63,00,6f,00,6d,00,6d,00,28,00,52,00,29,00,20,00,41,00,64,00,72,00,65,00,6e,00,6f,00,28,00,54,00,4d,00,29,00,20,00,47,00,50,00,55,00,00,00
+HKR,, HardwareInformation.ChipType,      %REG_BINARY%, 51,00,75,00,61,00,6c,00,63,00,6f,00,6d,00,6d,00,28,00,52,00,29,00,20,00,41,00,64,00,72,00,65,00,6e,00,6f,00,28,00,54,00,4d,00,29,00,20,00,47,00,50,00,55,00,00,00
+HKR,, HardwareInformation.DacType,       %REG_BINARY%, 49,00,6e,00,74,00,65,00,72,00,6e,00,61,00,6c,00,00,00
+HKR,, HardwareInformation.BiosString,    %REG_BINARY%, 44,00,72,00,6f,00,69,00,64,00,56,00,4d,00,2d,00,54,00,75,00,72,00,6e,00,69,00,70,00,00,00
+HKR,, HardwareInformation.MemorySize,    %REG_BINARY%, 00,00,00,80
+HKR,, HardwareInformation.qwMemorySize,  %REG_QWORD%,  00,00,00,80,00,00,00,00
 ;@EXTRA_REG@
 
 [VirtioGpu_PCI_MSIX]
@@ -99,15 +110,17 @@ HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 4
 
 [Strings]
-diskId1 = "VirtIO GPU controller Installation Disk"
-VirtioGpu.DeviceDesc = "Qualcomm Adreno 829 (DroidVM, unofficial build)"
-ManufacturerName = "anonymix007 / DroidVM (unofficial build)"
+diskId1 = "Qualcomm Adreno GPU Driver Installation Disk"
+VirtioGpu.DeviceDesc = "Qualcomm(R) Adreno(TM) GPU"
+ManufacturerName = "DroidVM"
 
 SERVICE_DEMAND_START = 0x3
 SERVICE_KERNEL_DRIVER = 0x1
 SERVICE_ERROR_IGNORE = 0x0
 
 REG_SZ        = 0x00000000
+REG_BINARY    = 0x00000001
 REG_MULTI_SZ  = 0x00010000
 REG_EXPAND_SZ = 0x00020000
 REG_DWORD     = 0x00010001
+REG_QWORD     = 0x000B0001

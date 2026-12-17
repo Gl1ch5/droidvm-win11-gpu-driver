@@ -16,7 +16,11 @@ clone() { # url dir [branch]
     git clone -q --depth 1 ${3:+-b "$3"} "$1" "$2"
   fi
 }
-for r in virtio-drivers-windows-rs virtio-d3d11 virtio-d3d12 vkd3d-proton mesa; do
+VPU_BRANCH=${VPU_BRANCH:-$DROIDVM_BRANCH}
+for r in virtio-drivers-windows-rs virtio-d3d11; do
+  clone "https://github.com/Droid-VM/$r" "$r" "$VPU_BRANCH"
+done
+for r in virtio-d3d12 vkd3d-proton mesa; do
   clone "https://github.com/Droid-VM/$r" "$r" "$DROIDVM_BRANCH"
 done
 
@@ -33,7 +37,7 @@ done
 # virtio-d3d11: its dxvk submodule commit only exists in the Droid-VM fork.
 if [ ! -f virtio-d3d11/thirdparty/dxvk/meson.build ]; then
   rm -rf virtio-d3d11/thirdparty/dxvk
-  git clone -q -b "$DROIDVM_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
+  git clone -q -b "$VPU_BRANCH" https://github.com/Droid-VM/dxvk virtio-d3d11/thirdparty/dxvk
   git -C virtio-d3d11/thirdparty/dxvk submodule update -q --init --recursive --depth 1
 fi
 for p in "$ROOT"/patches/dxbc-spirv/*.patch; do
