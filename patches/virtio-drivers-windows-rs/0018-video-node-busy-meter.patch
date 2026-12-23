@@ -1,0 +1,244 @@
+From: Antigravity <antigravity@local>
+Subject: [PATCH] gpu-wddm: support lightweight busy-time metering on VideoDecode/VideoEncode physical contexts
+
+Task Manager's Video Decode / Video Encode utilization graphs are computed by
+dxgkrnl from the active duration of DMA packets submitted to the VideoDecode
+(node 3) and VideoEncode (node 4) engines.  Because actual codec work runs on
+the separate virtio-media device, those nodes never receive WDDM packets and
+stay at 0%.
+
+Keep VideoDecode/VideoEncode as lightweight physical contexts (matching
+Graphics, so D3DDDICB_RENDER always queues real VidSch packets without needing
+GPU VA allocations) and interpret CommandId::Fence(duration_us) in
+Device::render() + Adapter::submit_command() as a guest-local timed busy packet
+(clamped to 0.1..50 ms, zero virtio-gpu host traffic, auto-completed by the
+existing handler loop).
+
+diff --git a/gpu-wddm/src/adapter.rs b/gpu-wddm/src/adapter.rs
+--- a/gpu-wddm/src/adapter.rs
++++ b/gpu-wddm/src/adapter.rs
+@@ -2205,21 +2205,25 @@ impl Adapter {
+             //}
+         };
+ 
+-        let (commands, allocations, local_copy) = if let Some(dma_priv) = <CommandDmaPrivate as TaggedExt>::from_handle_silent_mut(priv_ptr) {
+-            let CommandDmaPrivate {commands, allocations, local_copy, ..} = core::mem::take(dma_priv);
+-            (commands, allocations, local_copy)
++        let (commands, allocations, local_copy, video_busy_us) = if let Some(dma_priv) = <CommandDmaPrivate as TaggedExt>::from_handle_silent_mut(priv_ptr) {
++            let CommandDmaPrivate {commands, allocations, local_copy, video_busy_us, ..} = core::mem::take(dma_priv);
++            (commands, allocations, local_copy, video_busy_us)
+         } else {
+             if !submit_command.Flags.Paging() {
+                 error!("{}: invalid dma private data for submit {:?}", function!(), submit_command);
+             }
+             chan.submit_command(engine, fence, &Command::nop(), None)?;
+             return Ok(())
+         };
+ 
+         trace!("{}: engine {:?} total {} commands: {:?}, allocations: {:?}", function!(), engine, commands.len(), commands, allocations);
+ 
++        if video_busy_us > 0 && matches!(engine, Engine::VideoDecode | Engine::VideoEncode) {
++            chan.submit_video_busy(engine, fence, video_busy_us as u64);
++            return Ok(());
++        }
+         if let Some(copy) = local_copy {
+             // Blt present fast path: no virtio traffic, the copy runs on the
+             // PASSIVE queue handler thread and completes the fence itself.
+             return chan.submit_local_copy(engine, fence, copy, AllocationsBatch::new(allocations));
+         }
+diff --git a/gpu-wddm/src/command.rs b/gpu-wddm/src/command.rs
+--- a/gpu-wddm/src/command.rs
++++ b/gpu-wddm/src/command.rs
+@@ -145,10 +145,13 @@ pub struct CommandDmaPrivate {
+     /// Present fast path; when set, `commands` is empty and SubmitCommand
+     /// routes the packet to the local-copy queue instead of the virtio ring.
+     pub local_copy: Option<Box<LocalCopy>>,
++    /// Guest-local busy duration in microseconds for VideoDecode/VideoEncode
++    /// metering packets; 0 for normal commands.
++    pub video_busy_us: u32,
+ }
+ 
+ // Max available space is 128 right now
+-const _: () = assert!(size_of::<CommandDmaPrivate>() == 120);
++const _: () = assert!(size_of::<CommandDmaPrivate>() <= 128);
+ 
+ impl Default for CommandDmaPrivate {
+     fn default() -> Self {
+@@ -158,6 +161,7 @@ impl Default for CommandDmaPrivate {
+             commands: SmallVec::new(),
+             allocations: SmallVec::new(),
+             local_copy: None,
++            video_busy_us: 0,
+         }
+     }
+ }
+@@ -169,6 +173,7 @@ impl CommandDmaPrivate {
+             commands: SmallVec::new(),
+             allocations: SmallVec::new(),
+             local_copy: None,
++            video_busy_us: 0,
+         }
+     }
+ 
+diff --git a/gpu-wddm/src/device.rs b/gpu-wddm/src/device.rs
+--- a/gpu-wddm/src/device.rs
++++ b/gpu-wddm/src/device.rs
+@@ -897,9 +897,12 @@ impl Device {
+                     CommandBody::Nop => {
+                         nop = true
+                     },
+-                    CommandBody::Fence(_) => {
+-                        error!("{}: command validation failed: CommandId::Fence is not allowed for physical contexts", function!());
+-                        return Err(NtStatus(STATUS::INVALID_HANDLE));
++                    CommandBody::Fence(duration_us) => {
++                        dma_priv.video_busy_us = duration_us.clamp(100, 50_000) as u32;
++                        if dmabuf.len() >= 4 {
++                            dmabuf_offset = 4;
++                        }
++                        break;
+                     },
+                     CommandBody::Submit(data) => {
+                         let is_virgl = matches!(self.context_internal(false).unwrap().1, CapsetId::Virgl | CapsetId::Virgl2);
+diff --git a/gpu-wddm/src/lib.rs b/gpu-wddm/src/lib.rs
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -1405,7 +1405,15 @@ unsafe extern "C" fn create_context(device: HANDLE, create_context: *mut DXGKARG
+                 create_context.ContextInfo.AllocationListSize = 1024;
+                 create_context.ContextInfo.PatchLocationListSize = 1024;
+             },
+-           Engine::Copy | Engine::VideoDecode | Engine::VideoEncode | Engine::Other(_) => {
++            Engine::VideoDecode | Engine::VideoEncode => {
++                create_context.hContext = TaggedExt::into_arc_handle(context);
++                create_context.ContextInfo.DmaBufferSegmentSet = 0;
++                create_context.ContextInfo.DmaBufferSize = 4096;
++                create_context.ContextInfo.DmaBufferPrivateDataSize = 256;
++                create_context.ContextInfo.AllocationListSize = 16;
++                create_context.ContextInfo.PatchLocationListSize = 16;
++            },
++            Engine::Copy | Engine::Other(_) => {
+                 create_context.hContext = TaggedExt::into_arc_handle(context);
+                 create_context.ContextInfo.DmaBufferSegmentSet = 0;
+                 create_context.ContextInfo.DmaBufferSize = 0;
+diff --git a/gpu-wddm/src/queue.rs b/gpu-wddm/src/queue.rs
+--- a/gpu-wddm/src/queue.rs
++++ b/gpu-wddm/src/queue.rs
+@@ -1752,6 +1752,16 @@ struct GpuData {
+     // the PASSIVE handler thread, which completes their fences.
+     local_copies: SpinMutex<VecDeque<LocalCopyJob>>,
+     local_copy_event: Pin<Arc<KeEvent>>,
++
++    // Lightweight guest-local busy-time packets for VideoDecode / VideoEncode
++    // so Task Manager reflects virtio-media activity without host GPU traffic.
++    video_busy: SpinMutex<VecDeque<VideoBusyJob>>,
++}
++
++struct VideoBusyJob {
++    engine: Engine,
++    fence: u32,
++    deadline_qpc: u64,
+ }
+ 
+ struct LocalCopyJob {
+@@ -1792,6 +1802,7 @@ impl GpuData {
+             fence_submissions: SpinMutex::new(SmallVec::new()),
+             local_copies: SpinMutex::new(VecDeque::new()),
+             local_copy_event: Arc::pin_init(KeEvent::new(EventType::Synchronization, false))?,
++            video_busy: SpinMutex::new(VecDeque::new()),
+         }? NtStatus)
+     }
+ 
+@@ -1804,6 +1815,32 @@ impl GpuData {
+         self.resetting.load(Ordering::Acquire)
+     }
+ 
++    fn complete_video_busy(&self) {
++        if self.is_resetting() {
++            self.video_busy.lock().clear();
++            return;
++        }
++        let (now, _) = ke_query_performance_counter();
++        loop {
++            let ready = {
++                let mut q = self.video_busy.lock();
++                if let Some(front) = q.front() {
++                    if now >= front.deadline_qpc {
++                        q.pop_front()
++                    } else {
++                        None
++                    }
++                } else {
++                    None
++                }
++            };
++            match ready {
++                Some(job) => self.notify_dma_completed(job.engine, job.fence),
++                None => break,
++            }
++        }
++    }
++
+     /// Run every queued present copy, then complete its fence. PASSIVE_LEVEL
+     /// (the handler thread); `notify_fence` orders completion against packets
+     /// still in flight on the virtio ring.
+@@ -2507,6 +2544,30 @@ impl GpuChannel {
+         Ok(())
+     }
+ 
++    pub fn submit_video_busy(&self, engine: Engine, fence: u32, duration_us: u64) {
++        self.data.engines[engine.node_ordinal() as usize].submit(fence);
++        if self.data.is_resetting() {
++            self.data.notify_dma_completed(engine, fence);
++            return;
++        }
++        let dur_us = duration_us.clamp(100, 50_000);
++        let (now, freq) = ke_query_performance_counter();
++        let ticks = (dur_us as u128).saturating_mul(freq as u128) / 1_000_000u128;
++        let deadline_qpc = now.saturating_add(ticks as u64);
++        let queued = {
++            let mut q = self.data.video_busy.lock();
++            if q.len() < 32 && q.try_reserve(1).is_ok() {
++                q.push_back(VideoBusyJob { engine, fence, deadline_qpc });
++                true
++            } else {
++                false
++            }
++        };
++        if !queued {
++            self.data.notify_dma_completed(engine, fence);
++        }
++    }
++
+     pub fn submit_preemption(&self, engine: Engine, preemption_fence: u32) {
+         if self.data.is_resetting() {
+             return;
+@@ -2899,6 +2960,7 @@ impl QueueHandler {
+         //};
+ 
+         loop {
++            let poll_ms = if chan.data.video_busy.lock().is_empty() { 5 } else { 2 };
+             select! {
+                 events.control_irq => {
+                     diag::hit(Stat::ControlWake);
+@@ -2935,5 +2997,5 @@ impl QueueHandler {
+                     info!("- stopping thread");
+                     return;
+                 };
+-                timeout(NtTime::relative_ms(5)) => {
++                timeout(NtTime::relative_ms(poll_ms)) => {
+                     // Poll fallback for lost device interrupts: Gunyah never
+@@ -2953,6 +3015,7 @@ impl QueueHandler {
+             };
+ 
+             chan.data.handle_fence_submissions();
++            chan.data.complete_video_busy();
+             crate::guest_backing::reap_exited_backings();
+ 
+             //trace!("- waiting for next message");
+@@ -3022,6 +3085,7 @@ impl QueueHandler {
+         crate::bringup::record("TdrResetStage", 11);
+         self.data.begin_reset();
+         self.data.local_copies.lock().clear();
++        self.data.video_busy.lock().clear();
+         self.data.fence_submissions.lock().clear();
+         for engine in &self.data.engines {
+             engine.pending_fences.lock().clear();

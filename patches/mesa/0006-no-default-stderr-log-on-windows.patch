@@ -1,0 +1,31 @@
+Subject: [PATCH] log: do not write to the application's stderr by default on Windows
+
+OBS starts get-graphics-offsets64.exe with stderr on a pipe it does not read.
+The driver wrote 4380 bytes there, more than the 4096 the pipe holds: the
+helper blocked forever and OBS waited for it on exit.
+
+diff --git a/src/util/log.c b/src/util/log.c
+index 1a89a2a..2acd881 100644
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -120,15 +120,14 @@ mesa_log_init_once(void)
+       /* pick the default loggers */
+ #if DETECT_OS_ANDROID
+       mesa_log_control |= MESA_LOG_CONTROL_ANDROID;
++#elif DETECT_OS_WINDOWS
++      /* DroidVM: only the debugger. stderr belongs to the application the
++       * driver is loaded into: when it is a pipe that nobody reads, writing
++       * to it blocks. MESA_LOG=file or MESA_LOG_FILE turn it on again. */
++      mesa_log_control |= MESA_LOG_CONTROL_WINDBG;
+ #else
+       mesa_log_control |= MESA_LOG_CONTROL_FILE;
+ #endif
+-
+-#if DETECT_OS_WINDOWS
+-      /* stderr from windows applications without console is not usually
+-       * visible, so communicate with the debugger instead */
+-      mesa_log_control |= MESA_LOG_CONTROL_WINDBG;
+-#endif
+    }
+ 
+    mesa_max_log_level = MESA_DEFAULT_LOG_LEVEL;

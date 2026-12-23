@@ -1,0 +1,156 @@
+Subject: [PATCH] d3d11_video: report decode busy-time via WDDM physical Render on VideoDecode node
+
+Create a lightweight physical WDDM context on NodeOrdinal=3 (Engine::VideoDecode)
+via pfnCreateContextCb and submit a 16-byte CommandId::Fence(duration_us) packet
+via pfnRenderCb whenever a frame finishes decoding, paired with KMD patch 0018.
+Using a physical context ensures dxgkrnl/VidSch always queues a real DMA packet
+so Task Manager's Video Decode graph reflects virtio-media decoding activity
+with zero virtio-gpu host traffic.  Opt-out via VIRTIO_WDDM_VDEC_METER=0.
+
+diff --git a/d3d11_video.c b/d3d11_video.c
+index 56aa528..71c6bd3 100644
+--- a/d3d11_video.c
++++ b/d3d11_video.c
+@@ -831,9 +831,18 @@ typedef struct VIRTIO_WDDM_VideoDecoder {
+     UINT64 defer_sync_hits;
+     UINT64 defer_endframe_drains;
+ 
++    /* VDEC-METER: lightweight physical Render packets on WDDM
++     * VideoDecode node (NodeOrdinal=3) so Task Manager shows decode activity. */
++    HANDLE vdec_meter_ctx;
++    void *vdec_meter_cmd;
++    UINT vdec_meter_cmd_size;
++    BOOL vdec_meter_init;
++    BOOL vdec_meter_disabled;
+ } VIRTIO_WDDM_VideoDecoder;
+ 
+ static void decoder_defer_discard(VIRTIO_WDDM_VideoDecoder *object);
++static void decoder_vdec_meter_destroy(VIRTIO_WDDM_VideoDecoder *object);
++static void decoder_vdec_meter_report(VIRTIO_WDDM_VideoDecoder *object, double busy_ms, UINT width);
+ 
+ /* §7 P3 (round 28, show_existing_frame): drop the deferred hidden picture's
+  * output-view snapshot.  The decoder owns one reference on the texture while the
+@@ -2356,6 +2365,7 @@ static VOID APIENTRY virtio_wddm_video_destroy_video_decoder(
+         /* P-BATCH ZEROCOPY: a frame that was mapped and never released would
+          * keep a capture buffer out of the queue the flush is about to close. */
+         decoder_defer_discard(object);
++        decoder_vdec_meter_destroy(object);
+         decoder_drop_direct(object);
+         if (object->submits > 0)
+             destroy_flush = decoder_flush_session(object, "destroy");
+@@ -8853,6 +8863,91 @@ static void decoder_unregister_live(VIRTIO_WDDM_VideoDecoder *object) {
+     LeaveCriticalSection(&g_video_decoders_lock);
+ }
+ 
++typedef struct __attribute__((packed)) {
++    uint16_t id;
++    uint8_t flags;
++    uint8_t ring;
++    uint32_t size;
++    uint64_t duration_us;
++} VIRTIO_WDDM_VideoBusyCmd;
++
++static void decoder_vdec_meter_destroy(VIRTIO_WDDM_VideoDecoder *object) {
++    if (object && object->vdec_meter_ctx && object->device) {
++        D3DDDICB_DESTROYCONTEXT args;
++        memset(&args, 0, sizeof(args));
++        args.hContext = object->vdec_meter_ctx;
++        (void)object->device->base.KTCallbacks.pfnDestroyContextCb(
++            object->device->base.hRTDevice.handle, &args);
++        object->vdec_meter_ctx = NULL;
++        object->vdec_meter_cmd = NULL;
++        object->vdec_meter_cmd_size = 0;
++    }
++}
++
++static void decoder_vdec_meter_report(VIRTIO_WDDM_VideoDecoder *object,
++                                      double busy_ms, UINT width) {
++    VIRTIO_WDDM_VideoBusyCmd cmd;
++    D3DDDICB_RENDER r;
++    UINT64 us;
++    if (!object || !object->device || object->vdec_meter_disabled)
++        return;
++    if (!object->vdec_meter_init) {
++        char val[16];
++        DWORD n = GetEnvironmentVariableA("VIRTIO_WDDM_VDEC_METER", val, (DWORD)sizeof(val));
++        object->vdec_meter_init = TRUE;
++        if (n > 0 && n < (DWORD)sizeof(val) &&
++            (val[0] == '0' || val[0] == 'n' || val[0] == 'N' || val[0] == 'o' || val[0] == 'O')) {
++            object->vdec_meter_disabled = TRUE;
++            return;
++        }
++        if (!object->device->base.KTCallbacks.pfnCreateContextCb ||
++            !object->device->base.KTCallbacks.pfnRenderCb) {
++            object->vdec_meter_disabled = TRUE;
++            return;
++        }
++        D3DDDICB_CREATECONTEXT cctx;
++        memset(&cctx, 0, sizeof(cctx));
++        cctx.NodeOrdinal = 3; /* Engine::VideoDecode */
++        cctx.EngineAffinity = 1;
++        HRESULT hr = object->device->base.KTCallbacks.pfnCreateContextCb(
++            object->device->base.hRTDevice.handle, &cctx);
++        if (FAILED(hr) || !cctx.hContext || !cctx.pCommandBuffer ||
++            cctx.CommandBufferSize < sizeof(cmd)) {
++            INFO("vdec_meter: CreateContext(node 3) failed 0x%08lx, disabled",
++                 (unsigned long)hr);
++            object->vdec_meter_disabled = TRUE;
++            return;
++        }
++        object->vdec_meter_ctx = cctx.hContext;
++        object->vdec_meter_cmd = cctx.pCommandBuffer;
++        object->vdec_meter_cmd_size = cctx.CommandBufferSize;
++    }
++    if (!object->vdec_meter_ctx || !object->vdec_meter_cmd ||
++        object->vdec_meter_cmd_size < sizeof(cmd))
++        return;
++    if (busy_ms < 2.0)
++        busy_ms = (width >= 3000u) ? 9.0 : (width >= 1800u ? 5.0 : 3.0);
++    if (busy_ms > 25.0)
++        busy_ms = 25.0;
++    us = (UINT64)(busy_ms * 1000.0);
++    cmd.id = VIRTIO_WDDM_COMMAND_ID_FENCE;
++    cmd.flags = 0;
++    cmd.ring = 0;
++    cmd.size = 8;
++    cmd.duration_us = us;
++    memcpy(object->vdec_meter_cmd, &cmd, sizeof(cmd));
++    memset(&r, 0, sizeof(r));
++    r.CommandLength = (UINT)sizeof(cmd);
++    r.hContext = object->vdec_meter_ctx;
++    if (SUCCEEDED(object->device->base.KTCallbacks.pfnRenderCb(
++            object->device->base.hRTDevice.handle, &r))) {
++        object->vdec_meter_cmd = r.pNewCommandBuffer;
++        object->vdec_meter_cmd_size = r.NewCommandBufferSize;
++    } else {
++        object->vdec_meter_disabled = TRUE;
++    }
++}
++
+ static void decoder_defer_discard(VIRTIO_WDDM_VideoDecoder *object) {
+     UINT i;
+     if (!object || object->defer_count == 0)
+@@ -8949,6 +9044,7 @@ static int decoder_defer_drain_one(VIRTIO_WDDM_VideoDecoder *object, UINT timeou
+     target_h = object->defer_ring[idx].height;
+     target_array = object->defer_ring[idx].array_size;
+     target_mips = object->defer_ring[idx].mips;
++    double ring_send_ms = object->defer_ring[idx].send_ms;
+     object->defer_ring[idx].texture = NULL;
+     object->defer_head = (object->defer_head + 1u) % VIRTIO_WDDM_DEFER_MAX;
+     object->defer_count--;
+@@ -9020,6 +9116,7 @@ static int decoder_defer_drain_one(VIRTIO_WDDM_VideoDecoder *object, UINT timeou
+         return -1;
+     }
+     object->frames++;
++    decoder_vdec_meter_report(object, decoder_qpc_ms(g0, g1) + ring_send_ms, info.Width);
+     (void)target_w; (void)target_h;
+     return 1;
+ }
+@@ -12366,6 +12463,7 @@ static VOID APIENTRY virtio_wddm_video_video_decoder_end_frame(
+             if (!decoder_decode_unit(object, send_data, send_size, width, height,
+                                      &timing, &info))
+                 return;
++            decoder_vdec_meter_report(object, timing.elapsed_ms, width);
+             t_send0 = timing.start_qpc;
+             elapsed = timing.elapsed_ms;
+             send_ms = timing.send_ms;

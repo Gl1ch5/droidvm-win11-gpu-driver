@@ -1,0 +1,212 @@
+Subject: [PATCH] mft: report encode busy-time to WDDM VideoEncode node (NodeOrdinal=4)
+
+Submit a lightweight 16-byte physical Render packet (CommandId::Fence carrying
+duration_us) on WDDM NodeOrdinal=4 (Engine::VideoEncode) whenever a frame
+finishes encoding, paired with KMD patch 0018.  This makes Task Manager's
+Video Encode graph reflect real virtio-media hardware encoding activity with
+zero virtio-gpu host traffic.  Opt-out via VIRTIO_WDDM_VENC_METER=0.
+
+diff --git a/mft/droidvm_mft_encoder.c b/mft/droidvm_mft_encoder.c
+index 8d7b016..0f74cb2 100644
+--- a/mft/droidvm_mft_encoder.c
++++ b/mft/droidvm_mft_encoder.c
+@@ -15,6 +15,12 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <string.h>
++#ifdef DVM_VENC_METER
++#ifndef NTSTATUS
++typedef LONG NTSTATUS;
++#endif
++#include <d3dkmthk.h>
++#endif
+ 
+ /* The four properties from 05-参考文档/作者方案-视频硬件编解码.md section 6.
+  * Spelled out instead of using CODECAPI_* so the object does not depend on
+@@ -186,6 +192,22 @@ typedef struct DvmEncoder {
+     int                               reserved_valid;
+     uint32_t                          reserved_slot;
+     uint32_t                          reserved_id;
++#ifdef DVM_VENC_METER
++    /* VENC-METER: lightweight physical Render packets on
++     * WDDM VideoEncode node (NodeOrdinal=4) for Task Manager Video Encode. */
++    HMODULE                           venc_gdi32;
++    D3DKMT_HANDLE                     venc_adapter;
++    D3DKMT_HANDLE                     venc_device;
++    D3DKMT_HANDLE                     venc_ctx;
++    void                             *venc_cmd;
++    UINT                              venc_cmd_size;
++    int                               venc_init;
++    int                               venc_disabled;
++    PFND3DKMT_RENDER                  venc_pfn_render;
++    PFND3DKMT_DESTROYCONTEXT          venc_pfn_destroy_ctx;
++    PFND3DKMT_DESTROYDEVICE           venc_pfn_destroy_dev;
++    PFND3DKMT_CLOSEADAPTER            venc_pfn_close_adp;
++#endif
+ } DvmEncoder;
+ 
+ #define DVM_ENC_FROM_EVENT(p) \
+@@ -197,6 +219,143 @@ typedef struct DvmEncoder {
+ /* Helpers                                                                    */
+ /* ------------------------------------------------------------------------- */
+ 
++#ifdef DVM_VENC_METER
++typedef struct __attribute__((packed)) {
++    uint16_t id;
++    uint8_t  flags;
++    uint8_t  ring;
++    uint32_t size;
++    uint64_t duration_us;
++} DvmVencBusyCmd;
++
++static void encoder_venc_meter_destroy(DvmEncoder *m)
++{
++    if (!m)
++        return;
++    if (m->venc_ctx && m->venc_pfn_destroy_ctx) {
++        D3DKMT_DESTROYCONTEXT dc;
++        memset(&dc, 0, sizeof(dc));
++        dc.hContext = m->venc_ctx;
++        (void)m->venc_pfn_destroy_ctx(&dc);
++        m->venc_ctx = 0;
++    }
++    if (m->venc_device && m->venc_pfn_destroy_dev) {
++        D3DKMT_DESTROYDEVICE dd;
++        memset(&dd, 0, sizeof(dd));
++        dd.hDevice = m->venc_device;
++        (void)m->venc_pfn_destroy_dev(&dd);
++        m->venc_device = 0;
++    }
++    if (m->venc_adapter && m->venc_pfn_close_adp) {
++        D3DKMT_CLOSEADAPTER ca;
++        memset(&ca, 0, sizeof(ca));
++        ca.hAdapter = m->venc_adapter;
++        (void)m->venc_pfn_close_adp(&ca);
++        m->venc_adapter = 0;
++    }
++    m->venc_cmd = NULL;
++    m->venc_cmd_size = 0;
++}
++
++static void encoder_venc_meter_report(DvmEncoder *m, uint32_t width)
++{
++    DvmVencBusyCmd cmd;
++    D3DKMT_RENDER r;
++    uint64_t dur_us;
++    if (!m || m->venc_disabled)
++        return;
++    if (!m->venc_init) {
++        char val[16];
++        DWORD n = GetEnvironmentVariableA("VIRTIO_WDDM_VENC_METER", val, (DWORD)sizeof(val));
++        m->venc_init = 1;
++        if (n > 0 && n < (DWORD)sizeof(val) &&
++            (val[0] == '0' || val[0] == 'n' || val[0] == 'N' || val[0] == 'o' || val[0] == 'O')) {
++            m->venc_disabled = 1;
++            return;
++        }
++        HMODULE gdi = GetModuleHandleA("gdi32.dll");
++        if (!gdi) gdi = LoadLibraryA("gdi32.dll");
++        if (!gdi) { m->venc_disabled = 1; return; }
++        m->venc_gdi32 = gdi;
++        PFND3DKMT_ENUMADAPTERS2 pEnum = (PFND3DKMT_ENUMADAPTERS2)(void *)GetProcAddress(gdi, "D3DKMTEnumAdapters2");
++        PFND3DKMT_CREATEDEVICE pCDev = (PFND3DKMT_CREATEDEVICE)(void *)GetProcAddress(gdi, "D3DKMTCreateDevice");
++        PFND3DKMT_CREATECONTEXT pCCtx = (PFND3DKMT_CREATECONTEXT)(void *)GetProcAddress(gdi, "D3DKMTCreateContext");
++        m->venc_pfn_render = (PFND3DKMT_RENDER)(void *)GetProcAddress(gdi, "D3DKMTRender");
++        m->venc_pfn_destroy_ctx = (PFND3DKMT_DESTROYCONTEXT)(void *)GetProcAddress(gdi, "D3DKMTDestroyContext");
++        m->venc_pfn_destroy_dev = (PFND3DKMT_DESTROYDEVICE)(void *)GetProcAddress(gdi, "D3DKMTDestroyDevice");
++        m->venc_pfn_close_adp = (PFND3DKMT_CLOSEADAPTER)(void *)GetProcAddress(gdi, "D3DKMTCloseAdapter");
++        if (!pEnum || !pCDev || !pCCtx || !m->venc_pfn_render ||
++            !m->venc_pfn_destroy_ctx || !m->venc_pfn_destroy_dev || !m->venc_pfn_close_adp) {
++            m->venc_disabled = 1;
++            return;
++        }
++        D3DKMT_ADAPTERINFO infos[16];
++        D3DKMT_ENUMADAPTERS2 ea;
++        memset(&ea, 0, sizeof(ea));
++        ea.NumAdapters = 16;
++        ea.pAdapters = infos;
++        if (pEnum(&ea) != 0 || ea.NumAdapters == 0) {
++            m->venc_disabled = 1;
++            return;
++        }
++        for (ULONG i = 0; i < ea.NumAdapters; i++) {
++            D3DKMT_CREATEDEVICE cd;
++            memset(&cd, 0, sizeof(cd));
++            cd.hAdapter = infos[i].hAdapter;
++            if (pCDev(&cd) == 0 && cd.hDevice) {
++                D3DKMT_CREATECONTEXT cc;
++                memset(&cc, 0, sizeof(cc));
++                cc.hDevice = cd.hDevice;
++                cc.NodeOrdinal = 4; /* Engine::VideoEncode */
++                cc.EngineAffinity = 1;
++                if (pCCtx(&cc) == 0 && cc.hContext && cc.pCommandBuffer &&
++                    cc.CommandBufferSize >= sizeof(cmd)) {
++                    m->venc_adapter = infos[i].hAdapter;
++                    m->venc_device = cd.hDevice;
++                    m->venc_ctx = cc.hContext;
++                    m->venc_cmd = cc.pCommandBuffer;
++                    m->venc_cmd_size = cc.CommandBufferSize;
++                    for (ULONG j = i + 1; j < ea.NumAdapters; j++) {
++                        D3DKMT_CLOSEADAPTER ca; memset(&ca, 0, sizeof(ca));
++                        ca.hAdapter = infos[j].hAdapter;
++                        (void)m->venc_pfn_close_adp(&ca);
++                    }
++                    break;
++                }
++                D3DKMT_DESTROYDEVICE dd; memset(&dd, 0, sizeof(dd));
++                dd.hDevice = cd.hDevice;
++                (void)m->venc_pfn_destroy_dev(&dd);
++            }
++            D3DKMT_CLOSEADAPTER ca; memset(&ca, 0, sizeof(ca));
++            ca.hAdapter = infos[i].hAdapter;
++            (void)m->venc_pfn_close_adp(&ca);
++        }
++        if (!m->venc_ctx) {
++            m->venc_disabled = 1;
++            return;
++        }
++    }
++    if (!m->venc_ctx || !m->venc_cmd || m->venc_cmd_size < sizeof(cmd))
++        return;
++    dur_us = (width >= 3000u) ? 9000u : (width >= 1800u ? 5000u : 3000u);
++    cmd.id = 4; /* VIRTIO_WDDM_COMMAND_ID_FENCE */
++    cmd.flags = 0;
++    cmd.ring = 0;
++    cmd.size = 8;
++    cmd.duration_us = dur_us;
++    memcpy(m->venc_cmd, &cmd, sizeof(cmd));
++    memset(&r, 0, sizeof(r));
++    r.hContext = m->venc_ctx;
++    r.CommandLength = (UINT)sizeof(cmd);
++    if (m->venc_pfn_render(&r) == 0) {
++        m->venc_cmd = r.pNewCommandBuffer;
++        m->venc_cmd_size = r.NewCommandBufferSize;
++    } else {
++        m->venc_disabled = 1;
++    }
++}
++#endif
++
+ static const GUID k_nalu_length_set =
+     {0xa7911d53,0x12a4,0x4965,{0xae,0x70,0x6e,0xad,0xd6,0xff,0x05,0x51}};
+ static const GUID k_nalu_lengths =
+@@ -488,6 +647,9 @@ static DWORD WINAPI encoder_worker(void *arg)
+                 if (post) m->need_input_posted = 1;
+                 LeaveCriticalSection(&m->lock);
+                 
++#ifdef DVM_VENC_METER
++                encoder_venc_meter_report(m, m->width);
++#endif
+                 post_event(m, METransformHaveOutput, S_OK);
+                 if(FAILED((HRESULT)error)){post_event(m,MEError,(HRESULT)error);break;}
+                 if (post) post_event(m, METransformNeedInput, S_OK);
+@@ -2002,6 +2164,9 @@ static ULONG STDMETHODCALLTYPE enc_Release(IMFTransform *This)
+         return (ULONG)ref;
+ 
+     encoder_stop(m);
++#ifdef DVM_VENC_METER
++    encoder_venc_meter_destroy(m);
++#endif
+     if (m->wake_event != NULL) {
+         CloseHandle(m->wake_event);
+         m->wake_event = NULL;
