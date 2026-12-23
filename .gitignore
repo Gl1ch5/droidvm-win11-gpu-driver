@@ -5,3 +5,5 @@ stage/
 dist/
 bin/
 wdk-nuget/
+dist-local/
+__pycache__/

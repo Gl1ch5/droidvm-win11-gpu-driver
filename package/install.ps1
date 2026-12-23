@@ -4,6 +4,13 @@ $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:ProgramData 'DroidVM-GPU\install.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 Start-Transcript -Path $log -Append | Out-Null
+
+# Published names (oemNN.inf) of the installed packages built from this INF. pnputil's
+# text output is localized, so its labels cannot be matched on non-English Windows.
+function Get-OemInf([string]$InfName) {
+    Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -ieq $InfName } | ForEach-Object { $_.Driver }
+}
+
 try {
     try { Checkpoint-Computer -Description 'Before DroidVM GPU driver' -RestorePointType DEVICE_DRIVER_INSTALL } catch { Write-Host "Restore point skipped: $_" }
 
@@ -39,13 +46,7 @@ try {
     # which can interrupt the hidden installer session on some builds).
     $mediaInf = Join-Path $Dir 'media\virtio_media.inf'
     if (Test-Path $mediaInf) {
-        $oldMedia = @()
-        $enumM = (pnputil /enum-drivers) -join "`n"
-        foreach ($block in ($enumM -split "(?m)^\s*$")) {
-            if ($block -match 'Original Name:\s+virtio_media\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
-                $oldMedia += $Matches[1]
-            }
-        }
+        $oldMedia = @(Get-OemInf 'virtio_media.inf')
         Write-Host "Installing VirtIO-Media VPU driver ($mediaInf)..."
         pnputil /add-driver "$mediaInf" /install | Write-Host
         if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil (virtio_media) failed with code $LASTEXITCODE" }
@@ -92,13 +93,7 @@ try {
     # Never /uninstall the live device first (which can leave PCI\VEN_1AF4&DEV_1050
     # unbound across reboot); stage & install the new INF first, then prune old
     # driver-store entries and re-install so Windows binds the new version cleanly.
-    $oldInfs = @()
-    $enum = (pnputil /enum-drivers) -join "`n"
-    foreach ($block in ($enum -split "(?m)^\s*$")) {
-        if ($block -match 'Original Name:\s+virtio_wddm_rs\.inf' -and $block -match 'Published Name:\s+(oem\d+\.inf)') {
-            $oldInfs += $Matches[1]
-        }
-    }
+    $oldInfs = @(Get-OemInf 'virtio_wddm_rs.inf')
 
     $inf = Join-Path $Dir 'driver\virtio_wddm_rs.inf'
     # Install once without /delete-driver /force or double /install:

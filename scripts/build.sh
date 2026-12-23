@@ -39,7 +39,9 @@ ddk_headers() { # dir
 }
 
 # ---------------------------------------------------------------- KMD
-if [ "$ARCH" = arm64 ]; then
+# D3D11_ONLY=1 (local builds): skip the KMD, build only the D3D11 UMD and the
+# encoder MFTs, then stop.
+if [ "$ARCH" = arm64 ] && [[ ${D3D11_ONLY:-0} != 1 ]]; then
   step "kernel driver (Rust)"
   K=$SRC/virtio-drivers-windows-rs
   cp "$WINSDK/ewdk.env" "$K/ewdk.env"
@@ -91,16 +93,53 @@ else
 fi
 make -C "$D11" -j"$JOBS" PREFIX=$PREFIX BUILD_DIR=build-$TAG LTO="$LTO"
 cp "$D11/build-$TAG/dist/dx11um_virtio.dll" "$OUT/"
-if [ "$ARCH" != arm64ec ] && [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
+if [ -f "$D11/mft/droidvm_mft_encoder.c" ]; then
+  # Hardware encoder MFTs (H.264, HEVC). One CLSID must serve native ARM64 and
+  # emulated x64 apps (e.g. OBS Studio), so the ARM64 name registered by the INF
+  # (mft_*_encoder_arm64.dll) is an ARM64X pure forwarder to the real ARM64
+  # (mft_*_encoder_native.dll) and ARM64EC (mft_*_encoder_arm64ec.dll, built by
+  # the arm64ec job) DLLs. x86 (WOW64) keeps its own DLL.
+  # DVM_VENC_METER (patch 0012) needs d3dkmthk.h from the WinSDK.
   MFT_ARCH_FLAGS=""
-  [ "$ARCH" = arm64 ] && MFT_ARCH_FLAGS="-march=armv8.4-a+fp16+dotprod+rcpc"
-  MFT_CFLAGS="-O3 -DNDEBUG $MFT_ARCH_FLAGS -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC"
+  [ "$ARCH" != x86 ] && MFT_ARCH_FLAGS="-march=armv8.4-a+fp16+dotprod+rcpc"
+  MFT_INC=$(dirname "$OUT")/mft-inc-$TAG
+  rm -rf "$MFT_INC" && mkdir -p "$MFT_INC"
+  python3 "$ROOT/scripts/collect-ddk-headers.py" "$MFT_INC" "$MINGWINC" "$SDKINC/um" "$SDKINC/shared" -- d3dkmthk.h >/dev/null
+  MFT_CFLAGS="-O3 -DNDEBUG $MFT_ARCH_FLAGS -std=c99 -Wall -Wextra -Wno-unused-parameter -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -fno-strict-aliasing -DVMEDIA_CLIENT_STATIC -DDVM_VENC_METER"
   MFT_SRCS="$D11/mft/droidvm_mft_log.c $D11/mft/droidvm_mft_encoder.c $D11/mft/droidvm_mft_class.c $D11/mft/droidvm_mft_reg.c $D11/vmedia_client.c"
   MFT_LIBS="-lmfplat -lmfuuid -lole32 -luuid -ladvapi32"
-  $PREFIX-clang -shared -o "$OUT/mft_h264_encoder_$TAG.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=encoder -I"$D11" -I"$D11/mft" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
-  $PREFIX-clang -shared -o "$OUT/mft_hevc_encoder_$TAG.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=hevc_encoder -I"$D11" -I"$D11/mft" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
+  case $ARCH in arm64) MFT_SUFFIX=native ;; *) MFT_SUFFIX=$TAG ;; esac
+  for mode in encoder hevc_encoder; do
+    base=mft_h264_encoder; [ $mode = hevc_encoder ] && base=mft_hevc_encoder
+    $PREFIX-clang -shared -o "$OUT/${base}_$MFT_SUFFIX.dll" $MFT_CFLAGS -DMFT_BUILD_MODE=$mode \
+      -I"$D11" -I"$D11/mft" -I"$MFT_INC" $MFT_SRCS "$D11/mft/mft_h264_decoder.def" $MFT_LIBS -Wl,--no-insert-timestamp
+    if [ "$ARCH" = arm64 ]; then
+      FW=$(dirname "$OUT")/mft-fw-$base
+      rm -rf "$FW" && mkdir -p "$FW"
+      : > "$FW/empty.c"
+      aarch64-w64-mingw32-clang -c "$FW/empty.c" -o "$FW/empty_arm64.obj"
+      arm64ec-w64-mingw32-clang -c "$FW/empty.c" -o "$FW/empty_arm64ec.obj"
+      for t in native arm64ec; do
+        { echo EXPORTS
+          for e in DllGetClassObject DllCanUnloadNow DllRegisterServer DllUnregisterServer; do
+            echo "    $e = ${base}_$t.$e"
+          done; } > "$FW/$t.def"
+      done
+      SYSROOT=$(aarch64-w64-mingw32-clang -print-resource-dir | sed 's#/lib/clang/.*##')
+      lld-link /machine:arm64x /dll /noentry /def:"$FW/arm64ec.def" /defarm64native:"$FW/native.def" \
+        "$FW/empty_arm64.obj" "$FW/empty_arm64ec.obj" "$SYSROOT/aarch64-w64-mingw32/lib/libmingwex.a" \
+        /out:"$FW/${base}_arm64.dll"
+      cp "$FW/${base}_arm64.dll" "$OUT/"
+      rm -rf "$FW"
+    fi
+  done
+  rm -rf "$MFT_INC"
 fi
 endstep
+if [[ ${D3D11_ONLY:-0} == 1 ]]; then
+  [ "$ARCH" = arm64 ] || mv "$OUT/dx11um_virtio.dll" "$OUT/dx11um_virtio_$TAG.dll"
+  exit 0
+fi
 
 # ---------------------------------------------------------------- D3D12
 step "vkd3d-proton (UMD static libs)"
