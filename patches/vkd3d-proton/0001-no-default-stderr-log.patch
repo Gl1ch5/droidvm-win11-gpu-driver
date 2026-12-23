@@ -1,0 +1,27 @@
+Subject: [PATCH] debug: stay silent unless a level or a log file is asked for
+
+OBS starts get-graphics-offsets64.exe with stderr on a pipe it does not read.
+The driver wrote 4380 bytes there, more than the 4096 the pipe holds: the
+helper blocked forever and OBS waited for it on exit.
+
+diff --git a/libs/vkd3d-common/debug.c b/libs/vkd3d-common/debug.c
+index 32503a8..1fb945d 100644
+--- a/libs/vkd3d-common/debug.c
++++ b/libs/vkd3d-common/debug.c
+@@ -92,9 +92,14 @@ static void vkd3d_dbg_init_once(void)
+             if (!strcmp(debug_level_names[i], vkd3d_debug))
+                 vkd3d_dbg_level[channel] = i;
+ 
+-        /* Default debug level. */
++        /* Default debug level. DroidVM: this is a user-mode driver, and stderr
++         * belongs to the application. When it is a pipe that nobody reads,
++         * writing to it blocks: OBS never exits because its helper process
++         * get-graphics-offsets64.exe hangs that way. Stay silent unless a
++         * level or a log file is asked for. */
+         if (vkd3d_dbg_level[channel] == VKD3D_DBG_LEVEL_UNKNOWN)
+-            vkd3d_dbg_level[channel] = VKD3D_DBG_LEVEL_FIXME;
++            vkd3d_dbg_level[channel] = vkd3d_get_env_var("VKD3D_LOG_FILE", vkd3d_debug, sizeof(vkd3d_debug)) ?
++                    VKD3D_DBG_LEVEL_FIXME : VKD3D_DBG_LEVEL_NONE;
+     }
+ 
+     if (vkd3d_get_env_var("VKD3D_LOG_BUFFERED", vkd3d_debug, sizeof(vkd3d_debug)))
