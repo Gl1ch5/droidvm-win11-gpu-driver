@@ -1,0 +1,26 @@
+Subject: [PATCH] mft: fall back to frame_rate duration when caller passes sample_duration <= 0
+
+FFmpeg's mfenc (used by OBS Studio's h264_mf / hevc_mf output) calls
+IMFSample::SetSampleDuration(0) on input samples when AVFrame.duration is 0.
+Previously ProcessInput only fell back to frame_rate on MF_E_NO_SAMPLE_DURATION
+and rejected sample_duration <= 0 with E_INVALIDARG (0x80070057), breaking
+FFmpeg/OBS hardware encoding.
+
+diff --git a/mft/droidvm_mft_encoder.c b/mft/droidvm_mft_encoder.c
+index 0f74cb2..a7dcc29 100644
+--- a/mft/droidvm_mft_encoder.c
++++ b/mft/droidvm_mft_encoder.c
+@@ -1481,12 +1481,11 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+     hr=IMFSample_GetSampleTime(sample,&sample_time);
+     if(FAILED(hr))return hr;
+     hr=IMFSample_GetSampleDuration(sample,&sample_duration);
+-    if(hr==MF_E_NO_SAMPLE_DURATION){
++    if(hr==MF_E_NO_SAMPLE_DURATION || (SUCCEEDED(hr) && sample_duration<=0)){
+         UINT32 num=DVM_HI32(m->frame_rate),den=DVM_LO32(m->frame_rate);
+         if(!num||!den){num=30;den=1;}
+         sample_duration=(LONGLONG)((10000000ull*den)/num);
+     }else if(FAILED(hr))return hr;
+-    if(sample_duration<=0)return E_INVALIDARG;
+     EnterCriticalSection(&m->lock);
+     if(m->fatal!=S_OK){hr=m->fatal;LeaveCriticalSection(&m->lock);return hr;}
+     if(!types_ready(m)||!m->session){LeaveCriticalSection(&m->lock);return MF_E_TRANSFORM_TYPE_NOT_SET;}

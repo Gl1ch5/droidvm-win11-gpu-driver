@@ -1,0 +1,556 @@
+Subject: [PATCH] mft: encoder event order, packets over 4 MiB, SPS cropping
+
+Three causes of hardware recordings that stop or never start:
+
+- Event order. With every host slot busy the encoder signalled HaveOutput
+  without an outstanding NeedInput. FFmpeg's mfenc stops waiting at the first
+  event of either kind and keeps the frame it was about to submit; OBS then
+  gets EAGAIN from every avcodec_send_frame() and never drains the encoder.
+  HaveOutput now only follows a NeedInput (or drain, or an idle host), and
+  both are claimed and queued under one lock.
+- Packets over 4 MiB. A 4K keyframe can be larger than the fixed packet
+  buffer, which ended the session with MEError. The buffer grows on demand.
+- Heights that are not a multiple of 32 (1080, 2160, 720). The Qualcomm
+  codecs offer input buffers that are too small for the padded frame the host
+  checks for. The encoder now runs at the height rounded up to 32 rows and
+  crop_bits.h removes the added rows again in the SPS.
+
+diff --git a/mft/crop_bits.h b/mft/crop_bits.h
+new file mode 100755
+index 0000000..2a16b66
+--- /dev/null
++++ b/mft/crop_bits.h
+@@ -0,0 +1,208 @@
++/* crop_bits.h - hide padding rows of an encoded stream behind SPS cropping.
++ *
++ * The host encoder is configured with the height rounded up to 32 rows, since
++ * the Qualcomm codecs offer input buffers that are only large enough for a
++ * padded NV12 frame at such heights.  The rows added below the picture are
++ * removed again by the cropping window (H.264) / conformance window (HEVC) of
++ * the SPS, rewritten here.  8-bit 4:2:0 progressive streams only, which is all
++ * the host encodes.  Plain C, no Windows dependency. */
++#ifndef DROIDVM_CROP_BITS_H
++#define DROIDVM_CROP_BITS_H
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define CROP_SPS_MAX 1024u
++/* Upper bound of how much crop_stream_headers() grows an access unit. */
++#define CROP_GROWTH 256u
++
++typedef struct { const uint8_t *p; size_t bits, pos; int bad; } CropReader;
++typedef struct { uint8_t *p; size_t cap, pos; int bad; } CropWriter;
++
++static uint32_t crop_rbit(CropReader *r)
++{
++    uint32_t v;
++    if (r->pos >= r->bits) { r->bad = 1; return 0; }
++    v = (r->p[r->pos >> 3] >> (7 - (r->pos & 7))) & 1u;
++    r->pos++;
++    return v;
++}
++
++static void crop_wbit(CropWriter *w, uint32_t bit)
++{
++    if (w->pos >= w->cap * 8) { w->bad = 1; return; }
++    if (!(w->pos & 7)) w->p[w->pos >> 3] = 0;
++    w->p[w->pos >> 3] |= (uint8_t)((bit & 1u) << (7 - (w->pos & 7)));
++    w->pos++;
++}
++
++/* Copy n bits; the value of the last 32 is returned. */
++static uint32_t crop_copy(CropReader *r, CropWriter *w, unsigned n)
++{
++    uint32_t v = 0;
++    while (n--) { uint32_t b = crop_rbit(r); crop_wbit(w, b); v = (v << 1) | b; }
++    return v;
++}
++
++static uint32_t crop_rue(CropReader *r)
++{
++    unsigned zeros = 0;
++    uint32_t v = 0;
++    while (!r->bad && !crop_rbit(r)) if (++zeros > 31) { r->bad = 1; return 0; }
++    for (unsigned i = 0; i < zeros; ++i) v = (v << 1) | crop_rbit(r);
++    return (1u << zeros) - 1u + v;
++}
++
++static void crop_wue(CropWriter *w, uint32_t v)
++{
++    unsigned len = 0;
++    ++v;
++    while (v >> (len + 1)) ++len;
++    for (unsigned i = 0; i < len; ++i) crop_wbit(w, 0);
++    for (int i = (int)len; i >= 0; --i) crop_wbit(w, v >> i);
++}
++
++static uint32_t crop_copy_ue(CropReader *r, CropWriter *w)
++{
++    uint32_t v = crop_rue(r);
++    crop_wue(w, v);
++    return v;
++}
++
++/* Window flag and offsets: keep what the codec wrote, add `rows` at the bottom
++ * (one unit is two luma rows for 4:2:0 progressive). */
++static void crop_window(CropReader *r, CropWriter *w, uint32_t rows)
++{
++    uint32_t o[4] = {0, 0, 0, 0};
++    if (crop_rbit(r)) for (int i = 0; i < 4; ++i) o[i] = crop_rue(r);
++    o[3] += rows / 2u;
++    crop_wbit(w, 1);
++    for (int i = 0; i < 4; ++i) crop_wue(w, o[i]);
++}
++
++static void crop_h264_sps(CropReader *r, CropWriter *w, uint32_t rows)
++{
++    uint32_t n, profile;
++    crop_copy(r, w, 8);                     /* NAL header */
++    profile = crop_copy(r, w, 8);
++    crop_copy(r, w, 16);                    /* constraint flags, level */
++    crop_copy_ue(r, w);
++    switch (profile) {
++    case 100: case 110: case 122: case 244: case 44: case 83: case 86:
++    case 118: case 128: case 138: case 139: case 134: case 135:
++        if (crop_copy_ue(r, w) != 1) r->bad = 1;    /* 4:2:0 only */
++        crop_copy_ue(r, w);
++        crop_copy_ue(r, w);
++        crop_copy(r, w, 1);
++        if (crop_copy(r, w, 1)) r->bad = 1;         /* no scaling matrices */
++    }
++    crop_copy_ue(r, w);
++    n = crop_copy_ue(r, w);                 /* pic_order_cnt_type */
++    if (n == 0) crop_copy_ue(r, w);
++    else if (n == 1) {
++        crop_copy(r, w, 1);
++        crop_copy_ue(r, w);
++        crop_copy_ue(r, w);
++        n = crop_copy_ue(r, w);
++        while (n-- && !r->bad) crop_copy_ue(r, w);
++    }
++    crop_copy_ue(r, w);
++    crop_copy(r, w, 1);
++    crop_copy_ue(r, w);
++    crop_copy_ue(r, w);
++    if (!crop_copy(r, w, 1)) r->bad = 1;    /* progressive only */
++    crop_copy(r, w, 1);
++    crop_window(r, w, rows);
++}
++
++static void crop_hevc_sps(CropReader *r, CropWriter *w, uint32_t rows)
++{
++    uint32_t sub, flags = 0;
++    crop_copy(r, w, 16 + 4);                /* NAL header, VPS id */
++    sub = crop_copy(r, w, 3);
++    crop_copy(r, w, 1 + 88 + 8);            /* nesting, general profile/level */
++    if (sub) flags = crop_copy(r, w, 16);
++    for (uint32_t i = 0; i < sub; ++i) {
++        uint32_t f = (flags >> (14 - 2 * i)) & 3u;
++        crop_copy(r, w, ((f & 2u) ? 88u : 0u) + ((f & 1u) ? 8u : 0u));
++    }
++    crop_copy_ue(r, w);
++    if (crop_copy_ue(r, w) != 1) r->bad = 1;
++    crop_copy_ue(r, w);
++    crop_copy_ue(r, w);
++    crop_window(r, w, rows);
++}
++
++/* Rewrite one SPS NAL (no start code).  Returns the new size, 0 on failure. */
++static size_t crop_sps(const uint8_t *nal, size_t size, uint8_t *out, size_t cap,
++                       int hevc, uint32_t rows)
++{
++    uint8_t in[CROP_SPS_MAX], raw[CROP_SPS_MAX + 32];
++    size_t n = 0, zeros = 0, end, o = 0;
++    CropReader r;
++    CropWriter w;
++
++    if (size > sizeof(in)) return 0;
++    for (size_t i = 0; i < size; ++i) {
++        if (zeros >= 2 && nal[i] == 3) { zeros = 0; continue; }
++        zeros = nal[i] ? 0 : zeros + 1;
++        in[n++] = nal[i];
++    }
++    while (n && !in[n - 1]) --n;
++    if (!n) return 0;
++    end = n * 8;                            /* up to rbsp_stop_one_bit, included */
++    while (!((in[(end - 1) >> 3] >> (7 - ((end - 1) & 7))) & 1u)) --end;
++    r = (CropReader){in, end, 0, 0};
++    w = (CropWriter){raw, sizeof(raw), 0, 0};
++    if (hevc) crop_hevc_sps(&r, &w, rows);
++    else crop_h264_sps(&r, &w, rows);
++    while (!r.bad && r.pos < r.bits) crop_copy(&r, &w, 1);
++    if (r.bad || w.bad) return 0;
++    n = (w.pos + 7) / 8;
++    zeros = 0;
++    for (size_t i = 0; i < n; ++i) {
++        if (zeros >= 2 && raw[i] <= 3) {
++            if (o >= cap) return 0;
++            out[o++] = 3;
++            zeros = 0;
++        }
++        if (o >= cap) return 0;
++        out[o++] = raw[i];
++        zeros = raw[i] ? 0 : zeros + 1;
++    }
++    return o;
++}
++
++/* Copy an Annex-B access unit to `out` (capacity size + CROP_GROWTH), cropping
++ * `rows` rows in every SPS in front of the first slice.  Returns the new size;
++ * *failed is set when an SPS could not be rewritten and was copied as it is. */
++static size_t crop_stream_headers(const uint8_t *in, size_t size, uint8_t *out,
++                                  int hevc, uint32_t rows, int *failed)
++{
++    size_t pos = 0, done = 0, o = 0;
++
++    while (pos + 4 <= size) {
++        size_t start, end;
++        unsigned type;
++        if (in[pos] || in[pos + 1] || in[pos + 2] != 1) { ++pos; continue; }
++        start = pos + 3;
++        type = hevc ? (in[start] >> 1) & 63u : in[start] & 31u;
++        if (hevc ? type < 32 : (type >= 1 && type <= 5)) break;
++        for (end = start; end + 3 <= size; ++end)
++            if (!in[end] && !in[end + 1] && in[end + 2] <= 1) break;
++        if (end + 3 > size) end = size;
++        pos = end;
++        if (type == (hevc ? 33u : 7u)) {
++            size_t used, room = end - start + CROP_GROWTH - (o - done);
++            memcpy(out + o, in + done, start - done);
++            o += start - done;
++            used = crop_sps(in + start, end - start, out + o, room, hevc, rows);
++            if (used) o += used;
++            else { *failed = 1; memcpy(out + o, in + start, end - start); o += end - start; }
++            done = end;
++        }
++    }
++    memcpy(out + o, in + done, size - done);
++    return o + size - done;
++}
++#endif
+diff --git a/mft/droidvm_mft_encoder.c b/mft/droidvm_mft_encoder.c
+index a7dcc29..67fc4b3 100644
+--- a/mft/droidvm_mft_encoder.c
++++ b/mft/droidvm_mft_encoder.c
+@@ -9,6 +9,7 @@
+  */
+ #include "droidvm_mft.h"
+ #include <vmedia_client.h>
++#include "crop_bits.h"
+ 
+ #include <icodecapi.h>
+ #include <stddef.h>
+@@ -63,6 +64,8 @@ static const GUID k_iid_icodecapi = {
+ #define DVM_MIN_ENC_DIM   128u
+ #define DVM_MAX_INFLIGHT  4u
+ #define DVM_PACKET_CAP    (4u * 1024u * 1024u)
++/* A 4K keyframe can exceed DVM_PACKET_CAP; the buffer grows up to this. */
++#define DVM_PACKET_CAP_MAX (32u * 1024u * 1024u)
+ /* Poll under io_lock, then wait outside it: a blocking GET_PACKET can starve
+  * ProcessInput on Windows critical sections, which do not guarantee fairness. */
+ #define DVM_PACKET_TIMEOUT_MS 0u
+@@ -139,6 +142,7 @@ typedef struct DvmEncoder {
+     IMFMediaType                     *out_type;
+     VM_SESSION                        *session;
+     VM_ENCODER_CONFIG                 encoder_config;
++    uint32_t                          crop_rows;  /* padding rows below the picture */
+     HANDLE                            worker;
+     HANDLE                            wake_event;
+     HANDLE                            notify_event;  /* set by the driver on device interrupts */
+@@ -164,6 +168,7 @@ typedef struct DvmEncoder {
+     int                               streaming;
+     int                               draining;
+     int                               need_input_posted;
++    int                               have_output_pending;
+     int                               fatal;
+     int                               mf_started;
+     int                               d3d_manager_seen;
+@@ -423,6 +428,30 @@ static void post_event(DvmEncoder *m, MediaEventType type, HRESULT hr)
+                                               NULL);
+ }
+ 
++/* Publish the pending events. Call with m->lock held: claiming a request and
++ * queueing its event must be one step, or another thread's HaveOutput can be
++ * queued ahead of a NeedInput that is claimed but not posted yet.
++ *
++ * HaveOutput is only queued behind an outstanding NeedInput. FFmpeg's mfenc
++ * stops waiting at the first event of either kind; on a lone HaveOutput it
++ * keeps the frame it was about to submit, and OBS then never drains it again.
++ * With every host slot busy no input can be requested, so the output waits for
++ * the next completed frame, which frees a slot. */
++static void pump_events(DvmEncoder *m)
++{
++    if (m->streaming && !m->draining && !m->worker_stop && m->fatal == S_OK &&
++        !m->need_input_posted && m->inflight < DVM_MAX_INFLIGHT && m->packet_count < 32u) {
++        m->need_input_posted = 1;
++        post_event(m, METransformNeedInput, S_OK);
++    }
++    if (m->packet_count && !m->have_output_pending &&
++        (m->need_input_posted || !m->streaming || m->draining || m->fatal != S_OK ||
++         m->packet_count >= 32u || !m->inflight)) {
++        m->have_output_pending = 1;
++        post_event(m, METransformHaveOutput, S_OK);
++    }
++}
++
+ static int async_unlocked(DvmEncoder *m)
+ {
+     UINT32 v = 0;
+@@ -510,7 +539,8 @@ static DWORD WINAPI encoder_worker(void *arg)
+ {
+     DvmEncoder *m = (DvmEncoder *)arg;
+     const uint32_t header = (uint32_t)sizeof(VM_ENCODER_PACKET_INFO);
+-    uint8_t *packet_buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, header + DVM_PACKET_CAP);
++    uint32_t packet_cap = DVM_PACKET_CAP;
++    uint8_t *packet_buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, header + packet_cap);
+     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_ALL_ACCESS);
+     if (packet_buf == NULL) {
+@@ -528,7 +558,7 @@ static DWORD WINAPI encoder_worker(void *arg)
+         stop = m->worker_stop;
+         session = m->session;
+         can_read = (m->inflight != 0 || (m->drain_requested&&!m->drain_done)) &&
+-                   m->packet_count < DVM_MAX_INFLIGHT;
++                   m->packet_count < 32u;
+         LeaveCriticalSection(&m->lock);
+         if (stop) break;
+         if (!session || !can_read) {
+@@ -544,10 +574,18 @@ static DWORD WINAPI encoder_worker(void *arg)
+             EnterCriticalSection(&m->io_lock);
+             ok=vm_encoder_get_packet_inplace(session,packet_buf,DVM_PACKET_POLL_CAP,DVM_PACKET_TIMEOUT_MS);
+             error=ok?0:vm_last_error();
+-            if(!ok&&error==ERROR_INSUFFICIENT_BUFFER){
+-                ok=vm_encoder_get_packet_inplace(session,packet_buf,DVM_PACKET_CAP,DVM_PACKET_TIMEOUT_MS);
++            /* The packet stays queued in the driver until it fits. */
++            for(int grow=0;!ok&&error==ERROR_INSUFFICIENT_BUFFER;grow=1){
++                if(grow){
++                    uint8_t *bigger=packet_cap<DVM_PACKET_CAP_MAX?
++                        (uint8_t *)HeapReAlloc(GetProcessHeap(),0,packet_buf,header+packet_cap*2u):NULL;
++                    if(!bigger)break;
++                    packet_buf=bigger;packet_cap*=2u;
++                }
++                ok=vm_encoder_get_packet_inplace(session,packet_buf,packet_cap,DVM_PACKET_TIMEOUT_MS);
+                 error=ok?0:vm_last_error();
+             }
++            bytes=packet_buf+header;
+             LeaveCriticalSection(&m->io_lock);
+             if(ok)memcpy(&info,packet_buf,sizeof(info));
+             EnterCriticalSection(&m->lock);
+@@ -561,7 +599,7 @@ static DWORD WINAPI encoder_worker(void *arg)
+                     EnterCriticalSection(&m->lock);
+                     post = prefer_output_event(m) && m->streaming && !m->draining &&
+                            !m->worker_stop && !m->need_input_posted && m->inflight &&
+-                           m->inflight + m->packet_count < DVM_MAX_INFLIGHT &&
++                           m->inflight < DVM_MAX_INFLIGHT && m->packet_count < 32u &&
+                            GetTickCount64() - m->input_tick >= 250;
+                     if (post) m->need_input_posted = 1;
+                     LeaveCriticalSection(&m->lock);
+@@ -591,7 +629,7 @@ static DWORD WINAPI encoder_worker(void *arg)
+             }
+             if (info.BytesUsed != 0) {
+                 DvmPacket *node = (DvmPacket *)HeapAlloc(GetProcessHeap(), 0,
+-                                                          sizeof(*node) + info.BytesUsed);
++                                                          sizeof(*node) + info.BytesUsed + CROP_GROWTH);
+                 if (node == NULL) {
+                     
+                     EnterCriticalSection(&m->lock);
+@@ -603,7 +641,15 @@ static DWORD WINAPI encoder_worker(void *arg)
+                 node->next = NULL;
+                 node->size = info.BytesUsed;
+                 node->flags = info.Flags;
+-                memcpy(node->data, bytes, info.BytesUsed);
++                if (m->crop_rows) {
++                    int failed = 0;
++                    node->size = (uint32_t)crop_stream_headers(bytes, info.BytesUsed, node->data,
++                                                               DVM_MFT_CODEC == VM_OPEN_CODEC_HEVC, m->crop_rows, &failed);
++                    if (failed)
++                        dvm_logf("SPS not cropped: %u padding rows stay visible", m->crop_rows);
++                } else {
++                    memcpy(node->data, bytes, info.BytesUsed);
++                }
+                 EnterCriticalSection(&m->lock);
+                 {unsigned i;for(i=0;i<DVM_MAX_INFLIGHT;++i)if(m->input_times[i].used&&m->input_times[i].tag==info.Timestamp)break;
+                  if(i==DVM_MAX_INFLIGHT){
+@@ -634,25 +680,16 @@ static DWORD WINAPI encoder_worker(void *arg)
+                     if(m->inflight!=0)m->fatal=MF_E_INVALID_STREAM_DATA;
+                     else m->drain_done=1;
+                 }
+-                stop = m->worker_stop;
+                 error=m->fatal;
+-                /* Claim the input request before HaveOutput becomes visible.
+-                 * Otherwise the client can consume this output, take the
+-                 * NeedInput posted by ProcessOutput and submit its input
+-                 * before this check runs; a second NeedInput then arrives
+-                 * for the same request and RDP fails the graphics pipeline. */
+-                post = !stop && SUCCEEDED((HRESULT)error) && m->streaming &&
+-                       !m->draining && !m->need_input_posted &&
+-                       m->inflight + m->packet_count < DVM_MAX_INFLIGHT;
+-                if (post) m->need_input_posted = 1;
++                /* Both events are queued before the lock is released, so the
++                 * client cannot take this output and submit its next input
++                 * while a second NeedInput is still on its way. */
++                pump_events(m);
+                 LeaveCriticalSection(&m->lock);
+-                
+ #ifdef DVM_VENC_METER
+                 encoder_venc_meter_report(m, m->width);
+ #endif
+-                post_event(m, METransformHaveOutput, S_OK);
+                 if(FAILED((HRESULT)error)){post_event(m,MEError,(HRESULT)error);break;}
+-                if (post) post_event(m, METransformNeedInput, S_OK);
+             } else {
+                 
+             }
+@@ -755,11 +792,12 @@ static HRESULT encoder_start(DvmEncoder *m)
+     }
+     memset(&cfg,0,sizeof(cfg));
+     cfg.Version=VM_ENCODER_ABI_VERSION; cfg.Size=sizeof(cfg); cfg.SessionToken=opened.SessionToken;
+-    cfg.Width=width; cfg.Height=height; cfg.YStride=width; cfg.UVStride=width;
+-    /* Chroma after the luma rows rounded up to 32, as msm_vidc lays out its
+-     * own NV12 frames: the host then encodes our input slots in place instead
+-     * of copying every frame (2560x1260 -> 1280 rows). */
+-    cfg.UVOffset=width*(opened.DriverVersion>=VMEDIA_ENCODER_PAD_MIN_DRIVER_VERSION?(height+31u)&~31u:height);
++    /* Encode whole 32-row units, as msm_vidc lays out its own NV12 frames: the
++     * host then takes our input slots in place, and its codec only offers
++     * buffers large enough for a padded frame at such heights. The rows below
++     * the picture are cropped away in the SPS (crop_bits.h). */
++    cfg.Width=width; cfg.Height=(height+31u)&~31u; cfg.YStride=width; cfg.UVStride=width;
++    cfg.UVOffset=width*cfg.Height;
+     cfg.FrameRateNum=frame_rate ? DVM_HI32(frame_rate) : 30;
+     cfg.FrameRateDen=frame_rate ? DVM_LO32(frame_rate) : 1; cfg.Bitrate=bitrate; cfg.GopFrames=gop;
+     cfg.Flags=m->rate_control_mode==0u?VM_ENCODER_CONFIG_CBR:0u;
+@@ -794,7 +832,7 @@ static HRESULT encoder_start(DvmEncoder *m)
+         dvm_logf("encoder input in place unavailable (error %lu): frames go through the driver",(unsigned long)GetLastError());
+     }
+     EnterCriticalSection(&m->lock);
+-    m->session=session; m->encoder_config=cfg; m->worker_stop=0; m->drain_done=0;m->drain_requested=0;m->drain_complete_posted=0;m->active_outputs=0;
++    m->session=session; m->encoder_config=cfg; m->crop_rows=cfg.Height-height; m->worker_stop=0; m->drain_done=0;m->drain_requested=0;m->drain_complete_posted=0;m->active_outputs=0;
+     m->worker=CreateThread(NULL,0,encoder_worker,m,0,&tid);
+     if (!m->worker) {
+         m->session=NULL; LeaveCriticalSection(&m->lock); vm_close(session);
+@@ -1257,7 +1295,7 @@ static HRESULT STDMETHODCALLTYPE enc_GetInputStatus(IMFTransform *This, DWORD id
+         return E_POINTER;
+     EnterCriticalSection(&m->lock);
+     accept = m->streaming && !m->draining && types_ready(m) &&
+-             m->inflight + m->packet_count < DVM_MAX_INFLIGHT && m->fatal == S_OK;
++             m->inflight < DVM_MAX_INFLIGHT && m->packet_count < 32u && m->fatal == S_OK;
+     LeaveCriticalSection(&m->lock);
+     *flags = accept ? MFT_INPUT_STATUS_ACCEPT_DATA : 0;
+     return S_OK;
+@@ -1299,7 +1337,6 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessMessage_impl(IMFTransform *This,
+ {
+     DvmEncoder *m = (DvmEncoder *)This;
+     HRESULT hr;
+-    int post = 0;
+     (void)param;
+     switch (message) {
+     case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
+@@ -1311,12 +1348,9 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessMessage_impl(IMFTransform *This,
+         EnterCriticalSection(&m->lock);
+         m->streaming = 1;
+         m->draining = 0;
+-        post = !m->need_input_posted && m->inflight + m->packet_count < DVM_MAX_INFLIGHT;
+-        if (post)
+-            m->need_input_posted = 1;
++        m->have_output_pending = 0;
++        pump_events(m);
+         LeaveCriticalSection(&m->lock);
+-        if (post)
+-            post_event(m, METransformNeedInput, S_OK);
+         return S_OK;
+     case MFT_MESSAGE_NOTIFY_END_STREAMING:
+         EnterCriticalSection(&m->lock); m->pending_ltr=0;m->streaming=0; m->need_input_posted=0; LeaveCriticalSection(&m->lock);
+@@ -1336,7 +1370,7 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessMessage_impl(IMFTransform *This,
+             }
+             EnterCriticalSection(&m->lock);
+             m->draining=0;m->drain_requested=0;m->drain_done=0;
+-            m->drain_complete_posted=0;m->active_outputs=0;m->fatal=S_OK;
++            m->drain_complete_posted=0;m->active_outputs=0;m->fatal=S_OK;m->have_output_pending=0;
+             LeaveCriticalSection(&m->lock);
+             return S_OK;
+         }
+@@ -1354,12 +1388,13 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessMessage_impl(IMFTransform *This,
+         EnterCriticalSection(&m->lock);
+         m->draining=1;m->drain_requested=1;m->drain_done=0;
+         m->drain_complete_posted=0;m->need_input_posted=0;
++        pump_events(m);
+         LeaveCriticalSection(&m->lock);
+         LeaveCriticalSection(&m->io_lock);
+         SetEvent(m->wake_event);
+         return S_OK;
+     case MFT_MESSAGE_NOTIFY_END_OF_STREAM:
+-        EnterCriticalSection(&m->lock); m->draining=1; m->need_input_posted=0; LeaveCriticalSection(&m->lock);
++        EnterCriticalSection(&m->lock); m->draining=1; m->need_input_posted=0; pump_events(m); LeaveCriticalSection(&m->lock);
+         return S_OK;
+     case MFT_MESSAGE_SET_D3D_MANAGER:
+         EnterCriticalSection(&m->lock); m->d3d_manager_seen=1; LeaveCriticalSection(&m->lock); return S_OK;
+@@ -1473,7 +1508,6 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+     unsigned timing_slot=DVM_MAX_INFLIGHT;
+     VM_ENCODER_INPUT in;
+     HRESULT hr;
+-    int post=0;
+     (void)flags;
+     if(id!=0)return MF_E_INVALIDSTREAMNUMBER;
+     if(!sample)return E_POINTER;
+@@ -1489,7 +1523,14 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+     EnterCriticalSection(&m->lock);
+     if(m->fatal!=S_OK){hr=m->fatal;LeaveCriticalSection(&m->lock);return hr;}
+     if(!types_ready(m)||!m->session){LeaveCriticalSection(&m->lock);return MF_E_TRANSFORM_TYPE_NOT_SET;}
+-    if(!m->streaming||m->draining||m->inflight+m->packet_count>=DVM_MAX_INFLIGHT){LeaveCriticalSection(&m->lock);return MF_E_NOTACCEPTING;}
++    for (int wait_ms = 0; m->streaming && !m->draining && m->fatal == S_OK &&
++         m->inflight >= DVM_MAX_INFLIGHT && wait_ms < 50; wait_ms++) {
++        LeaveCriticalSection(&m->lock);
++        Sleep(1);
++        EnterCriticalSection(&m->lock);
++    }
++    if(m->fatal!=S_OK){hr=m->fatal;LeaveCriticalSection(&m->lock);return hr;}
++    if(!m->streaming||m->draining||m->inflight>=DVM_MAX_INFLIGHT||m->packet_count>=32u){LeaveCriticalSection(&m->lock);return MF_E_NOTACCEPTING;}
+     w=m->width;h=m->height;y_stride=m->encoder_config.YStride;uv_stride=m->encoder_config.UVStride;uv_offset=m->encoder_config.UVOffset;
+     buffer_id=m->next_buffer_id++;++m->inflight;m->need_input_posted=0;
+     LeaveCriticalSection(&m->lock);
+@@ -1497,8 +1538,8 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+     src_stride=w;
+     { LONG mf_stride=0; if(SUCCEEDED(IMFMediaType_GetUINT32(m->in_type,&MF_MT_DEFAULT_STRIDE,(UINT32 *)&mf_stride))&&mf_stride>0)src_stride=(uint32_t)mf_stride; }
+     if(src_stride<w){hr=MF_E_INVALIDMEDIATYPE;goto fail_slot;}
+-    if((uint64_t)uv_offset+(uint64_t)uv_stride*(h/2u)>UINT32_MAX){hr=MF_E_INVALIDMEDIATYPE;goto fail_slot;}
+-    total=uv_offset+uv_stride*(h/2u);
++    if((uint64_t)uv_offset+(uint64_t)uv_stride*(m->encoder_config.Height/2u)>UINT32_MAX){hr=MF_E_INVALIDMEDIATYPE;goto fail_slot;}
++    total=uv_offset+uv_stride*(m->encoder_config.Height/2u);
+     LONGLONG t_copy=prof_now();
+     if(FAILED(IMFSample_ConvertToContiguousBuffer(sample,&buffer))) {hr=E_FAIL;goto fail_slot;}
+     /* One reusable buffer: VM_ENCODER_INPUT header + NV12 payload, sent as is
+@@ -1531,7 +1572,8 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+         }
+         nv12=m->in_buf?m->in_buf+sizeof(VM_ENCODER_INPUT):NULL;
+     }
+-    hr=nv12 ? copy_nv12_input(buffer,nv12,total,w,h,src_stride,y_stride,uv_stride,uv_offset) : E_OUTOFMEMORY;
++    hr=nv12 ? copy_nv12_input(buffer,nv12,uv_offset+uv_stride*(h/2u),w,h,src_stride,y_stride,uv_stride,uv_offset) : E_OUTOFMEMORY;
++    if(SUCCEEDED(hr))pad_luma_rows(nv12+uv_offset,uv_stride,h/2u,m->encoder_config.Height/2u);
+     IMFMediaBuffer_Release(buffer);
+     if (FAILED(hr)) {
+         if (hr == MF_E_BUFFERTOOSMALL) {
+@@ -1578,8 +1620,8 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessInput_impl(IMFTransform *This, DWORD
+      if(timing_slot<DVM_MAX_INFLIGHT&&m->input_times[timing_slot].tag==tag)m->input_times[timing_slot].queued_qpc=t_done;
+      LeaveCriticalSection(&m->lock);}
+     if(FAILED(hr))goto fail_slot;
+-    EnterCriticalSection(&m->lock);m->pending_ltr=0;if(in.Flags&VM_ENCODER_INPUT_FORCE_KEYFRAME)m->force_keyframe=0;m->frames_in++;m->input_tick=GetTickCount64();if(!prefer_output_event(m) && m->inflight+m->packet_count<DVM_MAX_INFLIGHT&&!m->need_input_posted&&!m->draining){m->need_input_posted=1;post=1;}LeaveCriticalSection(&m->lock);
+-    if(m->wake_event)SetEvent(m->wake_event);if(post)post_event(m,METransformNeedInput,S_OK);
++    EnterCriticalSection(&m->lock);m->pending_ltr=0;if(in.Flags&VM_ENCODER_INPUT_FORCE_KEYFRAME)m->force_keyframe=0;m->frames_in++;m->input_tick=GetTickCount64();if(!prefer_output_event(m))pump_events(m);LeaveCriticalSection(&m->lock);
++    if(m->wake_event)SetEvent(m->wake_event);
+     return S_OK;
+ fail_slot:
+     EnterCriticalSection(&m->lock);
+@@ -1651,10 +1693,10 @@ static HRESULT STDMETHODCALLTYPE enc_ProcessOutput_impl(IMFTransform *This, DWOR
+         EnterCriticalSection(&m->lock);
+         --m->active_outputs;
+         complete=take_drain_completion(m);
+-        if(m->inflight+m->packet_count<DVM_MAX_INFLIGHT&&!m->need_input_posted&&!m->draining){m->need_input_posted=1;hr=S_OK;}else hr=S_FALSE;
++        m->have_output_pending = 0;
++        pump_events(m);
+         LeaveCriticalSection(&m->lock);
+         if(complete)post_event(m,METransformDrainComplete,S_OK);
+-        if(hr==S_OK)post_event(m,METransformNeedInput,S_OK);
+     }
+     return S_OK;
+ requeue:

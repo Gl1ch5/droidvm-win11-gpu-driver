@@ -1,0 +1,24 @@
+Subject: [PATCH] dxgi: do not reuse a present event after its wait timed out
+
+The fence still holds the event and would set it later, letting a following
+frame skip its wait.
+
+diff --git a/dxgi.c b/dxgi.c
+index 2def0e5..a7aad00 100644
+--- a/dxgi.c
++++ b/dxgi.c
+@@ -219,7 +219,13 @@ static HRESULT virtio_wddm_sync_with_present_context(VIRTIO_WDDM_Device *device,
+             return hr;
+         }
+         wait = WaitForSingleObject(event, budget_ms);
+-        release_present_event(event);
++        /* After a timeout the fence still holds this event and would set it
++         * later, letting a following frame skip its wait: only a signalled
++         * event goes back to the cache. */
++        if (wait == WAIT_OBJECT_0)
++            release_present_event(event);
++        else
++            CloseHandle(event);
+     }
+     LONGLONG t_waited = present_qpc_now();
+ 
